@@ -72,7 +72,17 @@ class OfflineGuideStore(context: Context) {
         }
         DiagnosticLogger.log("OFFLINE_CACHE", "GUIDE_CACHE_MD5_VERIFIED",
             "channels=${channels.size} airings=${airings.size}")
-        OfflineGuideSnapshot(channels, airings, savedAt,
+        var normalizedCount = 0
+        val displayAirings = airings.map { airing ->
+            val title = normalizeGuideText(airing.title).ifBlank { "Program information unavailable" }
+            val subtitle = normalizeGuideText(airing.subtitle)
+            val description = normalizeGuideText(airing.description)
+            if (title != airing.title || subtitle != airing.subtitle || description != airing.description) normalizedCount++
+            airing.copy(title = title, subtitle = subtitle, description = description)
+        }
+        if (normalizedCount > 0) DiagnosticLogger.log("OFFLINE_CACHE", "CACHED_GUIDE_TEXT_NORMALIZED",
+            "airingsChanged=$normalizedCount fields=title,subtitle,description")
+        OfflineGuideSnapshot(channels, displayAirings, savedAt,
             root.optString("serverGuideLastUpdate"))
     } catch (e: Exception) {
         DiagnosticLogger.warn("OFFLINE_CACHE", "GUIDE_CACHE_READ_FAILED", "cache=offline-guide-v2", e)
@@ -89,17 +99,24 @@ class OfflineGuideStore(context: Context) {
         serverGuideLastUpdate: String = ""
     ) {
         require(savedAtMs > 0L)
-        require(channels.isNotEmpty() && airings.isNotEmpty()) {
+        val normalizedAirings = airings.map { airing ->
+            airing.copy(
+                title = normalizeGuideText(airing.title).ifBlank { "Program information unavailable" },
+                subtitle = normalizeGuideText(airing.subtitle),
+                description = normalizeGuideText(airing.description)
+            )
+        }
+        require(channels.isNotEmpty() && normalizedAirings.isNotEmpty()) {
             "Refusing to replace the offline guide with an empty snapshot."
         }
         require(channels.map(OtaChannel::identifier).distinct().size == channels.size) {
             "Guide snapshot contains duplicate channel identifiers."
         }
-        require(airings.map(ProgramAiring::path).distinct().size == airings.size) {
+        require(normalizedAirings.map(ProgramAiring::path).distinct().size == normalizedAirings.size) {
             "Guide snapshot contains duplicate program paths."
         }
         require(channels.all { it.identifier.isNotBlank() && it.callSign.isNotBlank() })
-        require(airings.all {
+        require(normalizedAirings.all {
             it.path.isNotBlank() && it.channelId.isNotBlank() && it.startMs > 0L &&
                 it.durationMs > 0L && it.title.isNotBlank()
         })
@@ -111,17 +128,17 @@ class OfflineGuideStore(context: Context) {
                 .put("callSign", channel.callSign).put("network", channel.network).put("logoUrl", channel.logoUrl))
         }
         val airingArray = JSONArray()
-        airings.forEach { airing ->
+        normalizedAirings.forEach { airing ->
             airingArray.put(JSONObject()
                 .put("path", airing.path).put("channelId", airing.channelId).put("startMs", airing.startMs)
                 .put("durationMs", airing.durationMs).put("title", airing.title)
                 .put("subtitle", airing.subtitle).put("description", airing.description))
         }
-        val contentMd5 = guideMd5(identity, channels, airings)
+        val contentMd5 = guideMd5(identity, channels, normalizedAirings)
         val bytes = JSONObject()
             .put("schema", SCHEMA_VERSION).put("complete", true).put("identity", identity.fingerprint())
             .put("savedAtMs", savedAtMs).put("serverGuideLastUpdate", serverGuideLastUpdate)
-            .put("channelCount", channels.size).put("airingCount", airings.size)
+            .put("channelCount", channels.size).put("airingCount", normalizedAirings.size)
             .put("contentMd5", contentMd5).put("channels", channelArray).put("airings", airingArray)
             .toString().toByteArray(Charsets.UTF_8)
         require(bytes.size.toLong() <= MAX_CACHE_BYTES) {
@@ -134,7 +151,7 @@ class OfflineGuideStore(context: Context) {
             output.fd.sync()
             atomicFile.finishWrite(output)
             DiagnosticLogger.log("OFFLINE_CACHE", "GUIDE_CACHE_COMMITTED",
-                "channels=${channels.size} airings=${airings.size} bytes=${bytes.size} complete=true")
+                "channels=${channels.size} airings=${normalizedAirings.size} bytes=${bytes.size} complete=true")
         } catch (e: Exception) {
             atomicFile.failWrite(output)
             DiagnosticLogger.error("OFFLINE_CACHE", "GUIDE_CACHE_COMMIT_FAILED", e)
