@@ -106,7 +106,7 @@ internal class EpgGuideView(context: Context) : View(context) {
         DiagnosticLogger.log("GUIDE", "GRID_DATA_SUBMITTED",
             "channels=${channels.size} airings=${airings.size} channelMatchedAirings=$matched")
 
-        rowHeight = max(dp(70f), width * ROW_HEIGHT_FRACTION)
+        rowHeight = max(dp(58f), width * ROW_HEIGHT_FRACTION)
         leftWidth = width * CHANNEL_COLUMN_FRACTION
         headerHeight = max(dp(42f), width * HEADER_HEIGHT_FRACTION)
         pixelsPerHour = max(dp(260f), width * PIXELS_PER_HOUR_FRACTION)
@@ -174,11 +174,11 @@ internal class EpgGuideView(context: Context) : View(context) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
         if (width > 0 && height > 0) {
             leftWidth = width * CHANNEL_COLUMN_FRACTION
-            rowHeight = max(dp(70f), width * ROW_HEIGHT_FRACTION)
+            rowHeight = max(dp(58f), width * ROW_HEIGHT_FRACTION)
             headerHeight = max(dp(42f), width * HEADER_HEIGHT_FRACTION)
             pixelsPerHour = max(dp(260f), width * PIXELS_PER_HOUR_FRACTION)
-            titlePaint.textSize = max(dp(19f), width * TITLE_TEXT_FRACTION)
-            subtitlePaint.textSize = max(dp(15f), width * SUBTITLE_TEXT_FRACTION)
+            titlePaint.textSize = max(dp(16f), width * TITLE_TEXT_FRACTION)
+            subtitlePaint.textSize = max(dp(13f), width * SUBTITLE_TEXT_FRACTION)
             timePaint.textSize = max(dp(14f), width * TIME_TEXT_FRACTION)
             numberPaint.textSize = max(dp(19f), width * NUMBER_TEXT_FRACTION)
             headerTextPaint.textSize = max(dp(15f), width * HEADER_TEXT_FRACTION)
@@ -251,10 +251,6 @@ internal class EpgGuideView(context: Context) : View(context) {
                         canvas.drawText(ellipsize(secondary, textWidth, subtitlePaint),
                             textLeft, titleBaseline + subtitlePaint.textSize * 1.18f, subtitlePaint)
                     }
-                    if (textWidth > dp(110f)) {
-                        val time = "${compactTimeFormat.format(Date(airing.startMs))}–${compactTimeFormat.format(Date(airing.endMs))}"
-                        canvas.drawText(time, textLeft, cell.bottom - dp(6f), timePaint)
-                    }
                     canvas.restore()
                 }
                 if (airing.startMs <= now && now < airing.endMs) {
@@ -269,15 +265,13 @@ internal class EpgGuideView(context: Context) : View(context) {
                 canvas.drawText("No listings", noListings.left + dp(10f),
                     noListings.centerY() + subtitlePaint.textSize * 0.35f, subtitlePaint)
             }
-            if (channelIndex == selectedRow) {
-                canvas.drawRect(dp(1f), top + dp(1f), leftWidth - dp(2f), bottom - dp(1f), selectedPaint)
-            }
         }
 
         val nowX = leftWidth + ((now - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
         if (nowX in leftWidth..right) {
-            // A small marker on the time ruler only; never draw a full-height NOW stripe.
-            canvas.drawLine(nowX, dp(2f), nowX, headerHeight - dp(2f), nowPaint)
+            // High-contrast current-time marker, confined to the top time ruler.
+            canvas.drawLine(nowX, dp(1f), nowX, headerHeight - dp(1f), nowPaint)
+            canvas.drawCircle(nowX, dp(3f), dp(4f), nowPaint)
         }
     }
 
@@ -393,7 +387,7 @@ internal class EpgGuideView(context: Context) : View(context) {
         private const val HALF_HOUR_MS = 30L * 60L * 1000L
         private const val PAGE_HOURS = 6L
         private const val DAY_MS = 24L * HOUR_MS
-        private const val ROW_HEIGHT_FRACTION = 0.062f
+        private const val ROW_HEIGHT_FRACTION = 0.052f
         private const val CHANNEL_COLUMN_FRACTION = 0.12f
         private const val CHANNEL_NUMBER_FRACTION = 0.042f
         private const val CHANNEL_GAP_FRACTION = 0.003f
@@ -402,10 +396,10 @@ internal class EpgGuideView(context: Context) : View(context) {
         private const val LOGO_IMAGE_WIDTH_FRACTION = 0.056f
         private const val LOGO_IMAGE_HEIGHT_FRACTION = 0.030f
         private const val HEADER_HEIGHT_FRACTION = 0.030f
-        private const val PIXELS_PER_HOUR_FRACTION = 0.30f
-        private const val TITLE_TEXT_FRACTION = 0.013f
-        private const val SUBTITLE_TEXT_FRACTION = 0.0105f
-        private const val TIME_TEXT_FRACTION = 0.0095f
+        private const val PIXELS_PER_HOUR_FRACTION = 0.44f
+        private const val TITLE_TEXT_FRACTION = 0.0105f
+        private const val SUBTITLE_TEXT_FRACTION = 0.0082f
+        private const val TIME_TEXT_FRACTION = 0.008f
         private const val NUMBER_TEXT_FRACTION = 0.013f
         private const val HEADER_TEXT_FRACTION = 0.0105f
         private const val LOGO_TEXT_FRACTION = 0.0085f
