@@ -281,6 +281,7 @@ class MainActivity : Activity() {
             guideView = created
             created.onSelectedChannel = ::tuneChannel
             created.onSelectedProgramChanged = ::updateGuideInfo
+            created.onOpenSidebar = ::openSidebar
         }
         view.submit(guideChannels, guideAirings)
         (view.parent as? android.view.ViewGroup)?.removeView(view)
@@ -456,10 +457,6 @@ class MainActivity : Activity() {
                 }
                 android.view.KeyEvent.KEYCODE_MENU,
                 android.view.KeyEvent.KEYCODE_SETTINGS -> {
-                    openSidebar()
-                    return true
-                }
-                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
                     openSidebar()
                     return true
                 }
