@@ -1237,6 +1237,7 @@ class MainActivity : Activity() {
                 eventTime: AnalyticsListener.EventTime,
                 decoderCounters: androidx.media3.decoder.DecoderCounters
             ) {
+                audioDecoderCounters = null
                 DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_DISABLED",
                     "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount} " +
                         "skipped=${decoderCounters.skippedOutputBufferCount}")
@@ -1288,6 +1289,7 @@ class MainActivity : Activity() {
                 eventTime: AnalyticsListener.EventTime,
                 decoderCounters: androidx.media3.decoder.DecoderCounters
             ) {
+                videoDecoderCounters = null
                 DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_DISABLED",
                     "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount} " +
                         "dropped=${decoderCounters.droppedBufferCount} skipped=${decoderCounters.skippedOutputBufferCount}")
@@ -1436,6 +1438,8 @@ class MainActivity : Activity() {
             private var lastState = exo.playbackState
             private var stateSinceElapsed = SystemClock.elapsedRealtime()
             private var lastStallLogElapsed = 0L
+            private var activeIncidentKind: String? = null
+            private var incidentStartedElapsed = 0L
             private var lastSnapshotElapsed = 0L
             private var lastDroppedFrames = 0L
 
@@ -1472,7 +1476,12 @@ class MainActivity : Activity() {
                     videoCounters.ensureUpdated()
                     videoCounters.renderedOutputBufferCount
                 } else -1
-                if (renderedFrames >= 0 && (lastRenderedFrames < 0 || renderedFrames > lastRenderedFrames)) {
+                if (renderedFrames >= 0 &&
+                    (lastRenderedFrames < 0 || renderedFrames > lastRenderedFrames)) {
+                    lastRenderedFrames = renderedFrames
+                    lastFrameProgressElapsed = nowElapsed
+                } else if (renderedFrames >= 0 && renderedFrames < lastRenderedFrames) {
+                    // Renderer/decoder was re-created; start a fresh frame-progress baseline.
                     lastRenderedFrames = renderedFrames
                     lastFrameProgressElapsed = nowElapsed
                 }
@@ -1485,15 +1494,36 @@ class MainActivity : Activity() {
                     nowElapsed - stateSinceElapsed >= BUFFERING_STALL_THRESHOLD_MS
                 val framesStopped = state == Player.STATE_READY && exo.playWhenReady &&
                     renderedFrames >= 0 && nowElapsed - lastFrameProgressElapsed >= FRAME_STALL_THRESHOLD_MS
-                if ((readyWithoutPosition || bufferingTooLong || framesStopped) &&
-                    nowElapsed - lastStallLogElapsed >= STALL_LOG_COOLDOWN_MS) {
-                    lastStallLogElapsed = nowElapsed
-                    val event = when {
-                        bufferingTooLong -> "BUFFERING_STALL_DETECTED"
-                        readyWithoutPosition -> "PLAYBACK_POSITION_STALL_DETECTED"
-                        else -> "VIDEO_RENDER_STALL_DETECTED"
+                val incidentKind = when {
+                    bufferingTooLong -> "BUFFERING_STALL"
+                    readyWithoutPosition -> "PLAYBACK_POSITION_STALL"
+                    framesStopped -> "VIDEO_RENDER_STALL"
+                    else -> null
+                }
+                if (incidentKind != activeIncidentKind) {
+                    val previous = activeIncidentKind
+                    if (previous != null) {
+                        DiagnosticLogger.log("INCIDENT", "INCIDENT_RECOVERED",
+                            "incidentId=$playbackSession:$incidentStartedElapsed kind=$previous " +
+                                "durationMs=${nowElapsed - incidentStartedElapsed} " +
+                                "positionMs=$position state=$stateName isPlaying=${exo.isPlaying} " +
+                                "watchSessionAgeMs=${watchSessionAgeMs()}")
                     }
-                    DiagnosticLogger.warn("MEDIA3_STALL", event,
+                    activeIncidentKind = incidentKind
+                    if (incidentKind != null) {
+                        incidentStartedElapsed = nowElapsed
+                        DiagnosticLogger.warn("INCIDENT", "INCIDENT_OPENED",
+                            "incidentId=$playbackSession:$incidentStartedElapsed kind=$incidentKind " +
+                                "channelId=${channel.identifier} state=$stateName positionMs=$position " +
+                                "bufferedPositionMs=${exo.bufferedPosition} " +
+                                "positionNoProgressMs=${nowElapsed - lastPositionProgressElapsed} " +
+                                "videoNoRenderMs=${if (renderedFrames >= 0) nowElapsed - lastFrameProgressElapsed else -1} " +
+                                "audioUnderruns=$audioUnderrunCount watchSessionAgeMs=${watchSessionAgeMs()}")
+                    }
+                }
+                if (incidentKind != null && nowElapsed - lastStallLogElapsed >= STALL_LOG_COOLDOWN_MS) {
+                    lastStallLogElapsed = nowElapsed
+                    DiagnosticLogger.warn("MEDIA3_STALL", "${incidentKind}_PERSISTING",
                         "playbackSession=$playbackSession channelId=${channel.identifier} state=$stateName " +
                             "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
                             "suppressionReason=${exo.playbackSuppressionReason} positionMs=$position " +
