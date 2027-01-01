@@ -23,6 +23,7 @@ import kotlin.math.min
 internal class EpgGuideView(context: Context) : View(context) {
     var onSelectedChannel: ((OtaChannel) -> Unit)? = null
     var onSelectedProgramChanged: ((OtaChannel, ProgramAiring?) -> Unit)? = null
+    var onOpenSidebar: (() -> Unit)? = null
 
     private val imageCache = GuideImageCache(context)
     private var channels: List<OtaChannel> = emptyList()
@@ -353,7 +354,17 @@ internal class EpgGuideView(context: Context) : View(context) {
             KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(-1); return true }
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
-            KeyEvent.KEYCODE_DPAD_LEFT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                val firstAvailableTime = airings.minOfOrNull(ProgramAiring::startMs) ?: Long.MIN_VALUE
+                if (selectedTimeMs <= firstAvailableTime) {
+                    onOpenSidebar?.invoke()
+                } else {
+                    selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS)
+                    notifySelectedProgram()
+                    invalidate()
+                }
+                return true
+            }
             KeyEvent.KEYCODE_PAGE_DOWN -> { moveTime(1); return true }
             KeyEvent.KEYCODE_PAGE_UP -> { moveTime(-1); return true }
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveDay(1); return true }
