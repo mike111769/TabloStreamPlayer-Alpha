@@ -40,7 +40,8 @@ data class OtaChannel(
     val major: Int,
     val minor: Int,
     val callSign: String,
-    val network: String
+    val network: String,
+    val logoUrl: String = ""
 ) {
     val displayName: String
         get() = if (major > 0) "$major.$minor  $callSign" else callSign
@@ -164,94 +165,149 @@ class TabloApi(private val context: Context) {
     }
 
     fun fetchOtaChannels(): List<OtaChannel> {
-        DiagnosticLogger.log("GUIDE", "API_FETCH_START")
+        DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_START")
         val paths = localRequest("GET", "/guide/channels") as? JSONArray
             ?: throw ApiException(0, "The Tablo did not return its local guide channels.")
+        val pathList = jsonPaths(paths).distinct()
+        if (pathList.isEmpty()) throw ApiException(0, "The Tablo returned an empty channel path list.")
+
         val channels = ArrayList<OtaChannel>()
-        val pathList = jsonPaths(paths)
-        for (batch in pathList.chunked(BATCH_SIZE)) {
-            val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
-                ?: throw ApiException(0, "The Tablo returned an invalid channel batch.")
-            batch.forEach { path ->
-                val item = response.optJSONObject(path) ?: return@forEach
-                val info = item.optJSONObject("channel") ?: item
-                val kind = info.optString("source", "ota").lowercase()
-                if (kind != "ota") return@forEach
-                val call = info.optString("call_sign").ifBlank {
-                    info.optString("callSign").ifBlank { info.optString("name") }
+        var failedBatches = 0
+        var missingRecords = 0
+        var invalidOtaRecords = 0
+        var ignoredNonOta = 0
+        val batches = pathList.chunked(BATCH_SIZE)
+        batches.forEachIndexed { index, batch ->
+            try {
+                val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
+                    ?: throw ApiException(0, "The Tablo returned an invalid channel batch.")
+                batch.forEach { path ->
+                    val item = response.optJSONObject(path)
+                    if (item == null) {
+                        missingRecords++
+                        return@forEach
+                    }
+                    val info = item.optJSONObject("channel") ?: item
+                    val kind = info.optString("source", "ota").lowercase()
+                    if (kind != "ota") {
+                        ignoredNonOta++
+                        return@forEach
+                    }
+                    val call = info.optString("call_sign").ifBlank {
+                        info.optString("callSign").ifBlank { info.optString("name") }
+                    }
+                    val identifier = path.substringAfterLast('/')
+                    if (identifier.isBlank() || call.isBlank()) {
+                        invalidOtaRecords++
+                        return@forEach
+                    }
+                    channels += OtaChannel(
+                        identifier = identifier,
+                        major = info.optInt("major", 0),
+                        minor = info.optInt("minor", 0),
+                        callSign = call,
+                        network = info.optString("network"),
+                        logoUrl = preferredChannelLogo(info)
+                    )
                 }
-                val identifier = path.substringAfterLast('/')
-                if (identifier.isBlank() || call.isBlank()) return@forEach
-                channels += OtaChannel(
-                    identifier = identifier,
-                    major = info.optInt("major", 0),
-                    minor = info.optInt("minor", 0),
-                    callSign = call,
-                    network = info.optString("network")
-                )
+            } catch (e: Exception) {
+                failedBatches++
+                DiagnosticLogger.error("GUIDE", "CHANNEL_BATCH_FAILED batch=${index + 1} of ${batches.size}", e)
+            }
+            DiagnosticLogger.log("GUIDE", "CHANNEL_BATCH_PROGRESS",
+                "completed=${index + 1} total=${batches.size} resolved=${channels.size}")
+        }
+
+        val sorted = channels.sortedWith(compareBy<OtaChannel> { it.major }.thenBy { it.minor }.thenBy { it.callSign })
+        DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_AUDIT",
+            "paths=${pathList.size} ota=${sorted.size} ignoredNonOta=$ignoredNonOta " +
+                "missing=$missingRecords invalidOta=$invalidOtaRecords failedBatches=$failedBatches")
+        if (failedBatches > 0 || missingRecords > 0 || invalidOtaRecords > 0 || sorted.isEmpty()) {
+            throw ApiException(0,
+                "The Tablo channel list was incomplete (failed batches=$failedBatches, missing records=$missingRecords, invalid OTA records=$invalidOtaRecords). The previous complete guide was retained.")
+        }
+        DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_COMPLETE", "otaChannels=${sorted.size}")
+        return sorted
+    }
+
+    private fun preferredChannelLogo(info: JSONObject): String {
+        val logos = info.optJSONArray("logos") ?: JSONArray()
+        val byKind = HashMap<String, String>()
+        for (index in 0 until logos.length()) {
+            val item = logos.optJSONObject(index) ?: continue
+            val kind = item.optString("kind")
+            val url = item.optString("url")
+            if (kind.isNotBlank() && url.startsWith("https://", ignoreCase = true)) {
+                byKind[kind] = url
             }
         }
-        val sorted = channels.sortedWith(
-            compareBy<OtaChannel> { it.major }.thenBy { it.minor }.thenBy { it.callSign }
-        )
-        DiagnosticLogger.log("GUIDE", "API_FETCH_COMPLETE", "otaChannels=${sorted.size}")
-        return sorted
+        return byKind["originalLarge"]
+            ?: byKind["lightLarge"]
+            ?: byKind["darkLarge"]
+            ?: info.optString("logo_url").takeIf { it.startsWith("https://", ignoreCase = true) }
+            .orEmpty()
     }
 
     fun fetchGuideAirings(onProgress: (Int, Int) -> Unit = { _, _ -> }): List<ProgramAiring> {
         DiagnosticLogger.log("GUIDE", "LOCAL_AIRINGS_FETCH_START")
         val paths = localRequest("GET", "/guide/airings") as? JSONArray
             ?: throw ApiException(0, "The Tablo did not return its local program schedule.")
-        val pathList = jsonPaths(paths)
+        val pathList = jsonPaths(paths).distinct()
+        if (pathList.isEmpty()) throw ApiException(0, "The Tablo returned no program paths.")
         val batches = pathList.chunked(BATCH_SIZE)
-        val result = ArrayList<ProgramAiring>()
+        val result = ArrayList<ProgramAiring>(pathList.size)
         var failedBatchCount = 0
+        var missingRecords = 0
+        var unparseableRecords = 0
+
         batches.forEachIndexed { index, batch ->
             try {
                 val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
                     ?: throw ApiException(0, "The Tablo returned an invalid program batch.")
                 if (index == 0) {
                     val firstRecord = response.optJSONObject(batch.firstOrNull().orEmpty())
-                    val nestedShape = firstRecord?.keys()?.asSequence()?.sorted()?.joinToString(",").orEmpty()
-                    val childShape = firstRecord?.keys()?.asSequence()?.mapNotNull { key ->
-                        firstRecord.optJSONObject(key)?.let { "$key:${it.keys().asSequence().sorted().joinToString(",")}" }
-                    }?.sorted()?.joinToString(";").orEmpty()
-                    val dateValue = firstRecord?.optJSONObject("airing_details")?.opt("datetime")
-                    val dateShape = when (dateValue) {
+                    val shape = firstRecord?.keys()?.asSequence()?.sorted()?.joinToString(",").orEmpty()
+                    val datetime = firstRecord?.optJSONObject("airing_details")?.opt("datetime")
+                    val dateShape = when (datetime) {
                         is Number -> "numeric"
                         is String -> when {
-                            dateValue.matches(Regex("\\d{10,13}")) -> "epoch_digits_${dateValue.length}"
-                            dateValue.contains('T') && (dateValue.endsWith("Z") || dateValue.contains('+') || dateValue.lastIndexOf('-') > 9) -> "iso_with_zone"
-                            dateValue.contains('T') -> "iso_without_zone"
-                            else -> "string_length_${dateValue.length}"
+                            datetime.matches(Regex("\\d{10,13}")) -> "epoch_digits_${datetime.length}"
+                            datetime.contains('T') -> "iso_datetime"
+                            else -> "string"
                         }
-                        else -> dateValue?.javaClass?.simpleName ?: "missing"
+                        else -> datetime?.javaClass?.simpleName ?: "missing"
                     }
-                    DiagnosticLogger.log(
-                        "GUIDE",
-                        "AIRING_RESPONSE_SHAPE",
-                        "responseKeys=${response.length()} firstRecordKeys=$nestedShape childKeys=$childShape datetimeShape=$dateShape"
-                    )
+                    DiagnosticLogger.log("GUIDE", "AIRING_RESPONSE_SHAPE",
+                        "firstRecordKeys=$shape datetimeShape=$dateShape")
                 }
                 batch.forEach { path ->
-                    val record = response.optJSONObject(path) ?: return@forEach
-                    TabloGuideDataParser.airing(path, record)?.let(result::add)
+                    val record = response.optJSONObject(path)
+                    if (record == null) {
+                        missingRecords++
+                        return@forEach
+                    }
+                    val parsed = TabloGuideDataParser.airing(path, record)
+                    if (parsed == null) unparseableRecords++ else result += parsed
                 }
             } catch (e: Exception) {
                 failedBatchCount++
-                DiagnosticLogger.error("GUIDE", "LOCAL_AIRINGS_BATCH_FAILED index=${index + 1} total=${batches.size}", e)
+                DiagnosticLogger.error("GUIDE",
+                    "LOCAL_AIRINGS_BATCH_FAILED batch=${index + 1} of ${batches.size}", e)
             }
             onProgress(index + 1, batches.size)
         }
-        if (result.isEmpty() && pathList.isNotEmpty()) {
-            throw ApiException(0, "The Tablo schedule returned no readable program airings.")
+
+        val sorted = result.sortedBy(ProgramAiring::startMs)
+        DiagnosticLogger.log("GUIDE", "LOCAL_AIRINGS_FETCH_AUDIT",
+            "paths=${pathList.size} parsed=${sorted.size} missing=$missingRecords " +
+                "unparseable=$unparseableRecords failedBatches=$failedBatchCount")
+        if (failedBatchCount > 0 || missingRecords > 0 || unparseableRecords > 0 ||
+            sorted.size != pathList.size) {
+            throw ApiException(0,
+                "The Tablo program guide was incomplete (expected=${pathList.size}, parsed=${sorted.size}, missing=$missingRecords, unparseable=$unparseableRecords, failed batches=$failedBatchCount). The previous complete guide was retained.")
         }
-        val sorted = result.distinctBy { it.path }.sortedBy(ProgramAiring::startMs)
-        DiagnosticLogger.log(
-            "GUIDE",
-            "LOCAL_AIRINGS_FETCH_COMPLETE",
-            "paths=${pathList.size} resolved=${sorted.size} failedBatches=$failedBatchCount"
-        )
+        DiagnosticLogger.log("GUIDE", "LOCAL_AIRINGS_FETCH_COMPLETE",
+            "paths=${pathList.size} resolved=${sorted.size} complete=true")
         return sorted
     }
 
@@ -259,26 +315,47 @@ class TabloApi(private val context: Context) {
         DiagnosticLogger.log("RECORDINGS", "LOCAL_LIBRARY_FETCH_START")
         val paths = localRequest("GET", "/recordings/airings") as? JSONArray
             ?: throw ApiException(0, "The Tablo did not return its recording library.")
-        val pathList = jsonPaths(paths)
-        val recordings = ArrayList<TabloRecording>()
-        pathList.chunked(BATCH_SIZE).forEachIndexed { index, batch ->
+        val pathList = jsonPaths(paths).distinct()
+        if (pathList.isEmpty()) {
+            DiagnosticLogger.log("RECORDINGS", "LOCAL_LIBRARY_FETCH_COMPLETE", "paths=0 resolved=0 complete=true")
+            return emptyList()
+        }
+        val recordings = ArrayList<TabloRecording>(pathList.size)
+        var failedBatches = 0
+        var missingRecords = 0
+        var unparseableRecords = 0
+        val batches = pathList.chunked(BATCH_SIZE)
+        batches.forEachIndexed { index, batch ->
             try {
                 val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
                     ?: throw ApiException(0, "The Tablo returned an invalid recording batch.")
                 batch.forEach { path ->
-                    val record = response.optJSONObject(path) ?: return@forEach
-                    TabloGuideDataParser.recording(path, record)?.let(recordings::add)
+                    val record = response.optJSONObject(path)
+                    if (record == null) {
+                        missingRecords++
+                        return@forEach
+                    }
+                    val parsed = TabloGuideDataParser.recording(path, record)
+                    if (parsed == null) unparseableRecords++ else recordings += parsed
                 }
             } catch (e: Exception) {
-                DiagnosticLogger.error("RECORDINGS", "LIBRARY_BATCH_FAILED index=${index + 1} total=${pathList.size / BATCH_SIZE + 1}", e)
+                failedBatches++
+                DiagnosticLogger.error("RECORDINGS",
+                    "LIBRARY_BATCH_FAILED batch=${index + 1} of ${batches.size}", e)
             }
         }
-        DiagnosticLogger.log(
-            "RECORDINGS",
-            "LOCAL_LIBRARY_FETCH_COMPLETE",
-            "paths=${pathList.size} resolved=${recordings.size}"
-        )
-        return recordings.sortedByDescending(TabloRecording::recordedAtMs)
+        val sorted = recordings.sortedByDescending(TabloRecording::recordedAtMs)
+        DiagnosticLogger.log("RECORDINGS", "LOCAL_LIBRARY_FETCH_AUDIT",
+            "paths=${pathList.size} parsed=${sorted.size} missing=$missingRecords " +
+                "unparseable=$unparseableRecords failedBatches=$failedBatches")
+        if (failedBatches > 0 || missingRecords > 0 || unparseableRecords > 0 ||
+            sorted.size != pathList.size) {
+            throw ApiException(0,
+                "The Tablo recording library was incomplete. The previous cached list was retained.")
+        }
+        DiagnosticLogger.log("RECORDINGS", "LOCAL_LIBRARY_FETCH_COMPLETE",
+            "paths=${pathList.size} resolved=${sorted.size} complete=true")
+        return sorted
     }
 
     fun serverInfo(): JSONObject = localRequest("GET", "/server/info") as? JSONObject
@@ -423,6 +500,20 @@ class TabloApi(private val context: Context) {
         } catch (e: Exception) {
             DiagnosticLogger.error("WATCH", "RELEASE_FAILED", e)
             // Stopping remains best-effort if the Tablo is temporarily unreachable.
+        }
+    }
+
+    fun probeLocalTablo() {
+        val startedAt = System.nanoTime()
+        try {
+            val s = requireSession()
+            requestText("GET", "${s.localUrl.trimEnd('/')}/ping", null, emptyMap())
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            DiagnosticLogger.log("NETWORK", "TABLO_LOCAL_PROBE_OK", "durationMs=$elapsedMs")
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            DiagnosticLogger.warn("NETWORK", "TABLO_LOCAL_PROBE_FAILED", "durationMs=$elapsedMs", e)
+            throw e
         }
     }
 
