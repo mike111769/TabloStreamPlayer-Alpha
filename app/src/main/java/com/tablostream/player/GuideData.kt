@@ -55,13 +55,14 @@ object TabloGuideDataParser {
         }
         if (title.isBlank()) return null
         val subtype = listOfNotNull(
-            episode?.optString("title")?.takeIf(String::isNotBlank),
+            episode?.optString("title")?.takeIf { it.isNotBlank() && !it.equals("null", true) },
             episode?.let { e ->
                 val season = e.optInt("season_number", -1)
                 val number = e.optInt("number", -1)
-                if (season >= 0 && number >= 0) "S${season}E${number}" else null
+                // Tablo can return placeholder zeroes when episode metadata is absent.
+                if (season > 0 && number > 0) "S${season}E${number}" else null
             }
-        ).joinToString(" · ")
+        ).distinct().joinToString(" · ")
         ProgramAiring(
             path = path,
             channelId = channelId,
