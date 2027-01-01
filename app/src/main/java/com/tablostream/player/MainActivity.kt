@@ -1098,38 +1098,44 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Supplement missing local channel artwork with the logo URLs Tablo exposes in its cloud guide
-     * metadata. Never require WAN access for the guide: offline/invalid-WAN cases keep local data.
+     * Prefer the cloud guide-grid artwork metadata used by TabloView when it is reachable.
+     * Preserve local Tablo URLs as a fallback; the guide itself remains fully LAN/offline capable.
      */
     private fun enrichChannelLogosFromTabloMetadata(channels: List<OtaChannel>): List<OtaChannel> {
-        val missingIds = channels.filter { it.logoUrl.isBlank() }
-            .mapTo(LinkedHashSet(), OtaChannel::identifier)
-        if (missingIds.isEmpty()) return channels
-
+        if (channels.isEmpty()) return channels
+        val channelIds = channels.mapTo(LinkedHashSet(), OtaChannel::identifier)
+        val localUrls = channels.count { it.logoUrl.isNotBlank() }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val active = connectivity.activeNetwork
         val validatedInternet = active?.let(connectivity::getNetworkCapabilities)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_METADATA_AUDIT",
+            "channels=${channels.size} localUrls=$localUrls localMissing=${channels.size - localUrls} " +
+                "validatedInternet=$validatedInternet")
         if (!validatedInternet) {
             DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_SKIPPED",
-                "reason=no_validated_internet missing=${missingIds.size}")
+                "reason=no_validated_internet channels=${channelIds.size}")
             return channels
         }
 
-        val logos = try {
-            api.fetchCloudChannelLogos(missingIds)
+        val cloudLogos = try {
+            api.fetchCloudChannelLogos(channelIds)
         } catch (e: Exception) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_FALLBACK_FAILED", "", e)
             emptyMap()
         }
-        if (logos.isEmpty()) return channels
         val enriched = channels.map { channel ->
-            val logo = logos[channel.identifier]
-            if (channel.logoUrl.isBlank() && !logo.isNullOrBlank()) channel.copy(logoUrl = logo) else channel
+            val cloudLogo = cloudLogos[channel.identifier]
+            if (!cloudLogo.isNullOrBlank()) channel.copy(logoUrl = cloudLogo) else channel
         }
-        val added = enriched.count { it.logoUrl.isNotBlank() } - channels.count { it.logoUrl.isNotBlank() }
+        val added = enriched.count { it.logoUrl.isNotBlank() } - localUrls
+        val replaced = channels.count { original ->
+            val cloudLogo = cloudLogos[original.identifier]
+            !cloudLogo.isNullOrBlank() && original.logoUrl.isNotBlank() && cloudLogo != original.logoUrl
+        }
+        val unresolved = enriched.count { it.logoUrl.isBlank() }
         DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_MERGED",
-            "added=$added unresolved=${(missingIds.size - logos.size).coerceAtLeast(0)} totalChannels=${channels.size}")
+            "cloudResolved=${cloudLogos.size} added=$added replaced=$replaced unresolved=$unresolved totalChannels=${channels.size}")
         return enriched
     }
 
