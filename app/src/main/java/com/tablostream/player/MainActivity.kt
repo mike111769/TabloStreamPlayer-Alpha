@@ -703,8 +703,10 @@ class MainActivity : Activity() {
                     }
                 } catch (guideError: Exception) {
                     runOnUiThread {
-                        updateGuide(loadCachedChannels(), readScheduleCache())
-                        status.text = "Signed in, but the local schedule refresh failed; showing saved Tablo guide data: ${guideError.message ?: guideError.javaClass.simpleName}"
+                        restoreOfflineCaches()
+                        updateGuide(guideChannels, guideAirings)
+                        status.text = "Signed in, but the local Tablo refresh failed; showing saved offline guide data: ${guideError.message ?: guideError.javaClass.simpleName}"
+                        settingsLastRefreshText?.text = guideCacheSummary()
                     }
                 }
             } catch (e: Exception) {
@@ -722,7 +724,11 @@ class MainActivity : Activity() {
         refreshGuideInBackground("settings", force = true)
     }
 
-    private data class GuideSnapshot(val channels: List<OtaChannel>, val airings: List<ProgramAiring>)
+    private data class GuideSnapshot(
+        val channels: List<OtaChannel>,
+        val airings: List<ProgramAiring>,
+        val savedAtMs: Long
+    )
 
     private fun refreshGuideInBackground(reason: String, force: Boolean = false) {
         val identity = currentGuideIdentity()
@@ -730,32 +736,41 @@ class MainActivity : Activity() {
             DiagnosticLogger.log("GUIDE", "REFRESH_SKIPPED", "reason=no_session")
             return
         }
-        val cache = scheduleCache.read(identity)
-        if (!force && cache != null && System.currentTimeMillis() - cache.first <= GUIDE_REFRESH_INTERVAL_MS) return
+        val cached = offlineGuideStore.read(identity)
+        val ageMs = cached?.let { (System.currentTimeMillis() - it.savedAtMs).coerceAtLeast(0L) }
+        if (!force && ageMs != null && ageMs <= GUIDE_REFRESH_INTERVAL_MS) {
+            DiagnosticLogger.log("GUIDE", "REFRESH_SKIPPED", "reason=complete_cache_fresh ageMs=$ageMs")
+            return
+        }
         if (!guideRefreshGuard.tryStart()) {
             DiagnosticLogger.log("GUIDE", "REFRESH_SKIPPED", "reason=already_running")
             return
         }
-        DiagnosticLogger.log("GUIDE", "REFRESH_REQUESTED", "reason=$reason cachedPrograms=${guideAirings.size}")
+        DiagnosticLogger.log("GUIDE", "REFRESH_REQUESTED",
+            "reason=$reason cachedChannels=${guideChannels.size} cachedAirings=${guideAirings.size} cacheAgeMs=${ageMs ?: -1}")
         worker.execute {
             try {
+                // This validates the local Tablo connection, not the WAN/cloud connection.
                 api.validateConnection()
                 val snapshot = refreshGuideOnWorker()
                 runOnUiThread {
+                    guideCacheSavedAtMs = snapshot.savedAtMs
                     updateGuide(snapshot.channels, snapshot.airings)
-                    guideStatusText?.text = "Tablo guide updated · ${snapshot.channels.size} channels · ${snapshot.airings.size} programs"
-                    if (::status.isInitialized) status.text = "Connected. Refreshed ${snapshot.airings.size} local Tablo program airings."
+                    guideStatusText?.text = "Local Tablo guide refreshed · ${snapshot.channels.size} channels · ${snapshot.airings.size} listings"
+                    if (::status.isInitialized) status.text = "Complete offline guide saved locally."
                     settingsLastRefreshText?.text = guideCacheSummary()
                 }
             } catch (e: Exception) {
-                DiagnosticLogger.error("GUIDE", "REFRESH_FAILED reason=$reason", e)
+                DiagnosticLogger.warn("GUIDE", "REFRESH_FAILED_COMPLETE_CACHE_RETAINED reason=$reason", "", e)
                 runOnUiThread {
-                    guideStatusText?.text = if (guideAirings.isNotEmpty()) {
-                        "Tablo unavailable · showing saved program schedule (${guideAirings.size} programs)"
+                    guideStatusText?.text = if (guideChannels.isNotEmpty() && guideAirings.isNotEmpty()) {
+                        "Tablo unavailable · full saved guide remains available offline (${guideAirings.size} listings)"
                     } else {
-                        "Tablo schedule unavailable · open Settings to retry"
+                        "No complete cached guide yet · connect to your Tablo on the local network"
                     }
-                    if (::status.isInitialized) status.text = "Refresh failed; cached guide data retained: ${e.message ?: e.javaClass.simpleName}"
+                    if (::status.isInitialized) status.text =
+                        "Refresh failed; previous complete guide retained: ${e.message ?: e.javaClass.simpleName}"
+                    settingsLastRefreshText?.text = guideCacheSummary()
                 }
             } finally {
                 guideRefreshGuard.finish()
@@ -773,10 +788,11 @@ class MainActivity : Activity() {
             }
         }
         if (loadedAirings.isEmpty()) throw ApiException(0, "Tablo returned no local program schedule.")
-        saveCachedChannels(loadedChannels)
         val identity = currentGuideIdentity() ?: throw ApiException(401, "Tablo session expired.")
-        scheduleCache.write(identity, loadedAirings, System.currentTimeMillis())
-        return GuideSnapshot(loadedChannels, loadedAirings)
+        val savedAt = System.currentTimeMillis()
+        // Single atomic commit: the previously saved complete guide remains untouched on any failure.
+        offlineGuideStore.write(identity, loadedChannels, loadedAirings, savedAt)
+        return GuideSnapshot(loadedChannels, loadedAirings, savedAt)
     }
 
     private fun updateGuide(channels: List<OtaChannel>, airings: List<ProgramAiring>) {
@@ -785,18 +801,20 @@ class MainActivity : Activity() {
         guideView?.submit(channels, airings)
         if (channels.isEmpty() || airings.isEmpty()) {
             guideStatusText?.text = if (api.session == null) "Open the sidebar and sign in to load the Tablo guide." else
-                "The Tablo has not returned program schedule data yet. Open Settings to retry."
+                "No complete local program schedule is available."
+        } else {
+            guideStatusText?.text = "Offline guide ready · ${channels.size} channels · ${airings.size} listings"
         }
     }
 
-    private fun readScheduleCache(): List<ProgramAiring> =
-        currentGuideIdentity()?.let { scheduleCache.read(it)?.second }.orEmpty()
-
     private fun guideCacheSummary(): String {
-        val cache = currentGuideIdentity()?.let { scheduleCache.read(it) }
-        if (cache == null) return "Guide cache: no program schedule cached"
-        val last = java.text.DateFormat.getDateTimeInstance().format(Date(cache.first))
-        return "Guide cache: ${guideChannels.size} channels, ${cache.second.size} programs\nLast refreshed: $last\nAge: ${(System.currentTimeMillis() - cache.first).coerceAtLeast(0L) / 60_000L} minutes"
+        val savedAt = guideCacheSavedAtMs
+        if (savedAt <= 0L) return "Complete offline guide: not cached"
+        val ageMs = (System.currentTimeMillis() - savedAt).coerceAtLeast(0L)
+        val last = java.text.DateFormat.getDateTimeInstance().format(Date(savedAt))
+        return "Complete offline guide: ${guideChannels.size} channels, ${guideAirings.size} listings" +
+            "\nLast successful local refresh: $last\nAge: ${ageMs / 60_000L} minutes" +
+            "\nStored locally; stale data is kept until a complete replacement succeeds."
     }
 
     private fun refreshGuideInBackgroundIfNeeded() = refreshGuideInBackground("manual")
