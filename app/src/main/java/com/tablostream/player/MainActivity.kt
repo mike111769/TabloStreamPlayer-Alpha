@@ -42,6 +42,16 @@ class MainActivity : Activity() {
     private val guideRefreshGuard = GuideRefreshGuard()
     private val offlineGuideStore by lazy { OfflineGuideStore(this) }
     private val offlineRecordingCache by lazy { OfflineRecordingCache(this) }
+    private val legacyScheduleCache by lazy { GuideScheduleCache(this) }
+    private val legacyGuideCache by lazy {
+        val prefs = getSharedPreferences(LEGACY_GUIDE_PREFS, MODE_PRIVATE)
+        GuideCacheStore(object : GuideCacheStorage {
+            override fun read(): String? = prefs.getString(LEGACY_GUIDE_ENVELOPE, null)
+            override fun write(payload: String): Boolean =
+                prefs.edit().putString(LEGACY_GUIDE_ENVELOPE, payload).commit()
+            override fun clear(): Boolean = prefs.edit().remove(LEGACY_GUIDE_ENVELOPE).commit()
+        })
+    }
     private lateinit var api: TabloApi
     private lateinit var status: TextView
     private lateinit var email: EditText
@@ -71,6 +81,7 @@ class MainActivity : Activity() {
     private var guideStatusText: TextView? = null
     private var guideInfoText: TextView? = null
     private var guideCacheSavedAtMs: Long = 0L
+    private var legacyGuideCacheRestored = false
     private var recordingCacheSavedAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -117,7 +128,25 @@ class MainActivity : Activity() {
                 "channels=${guideChannels.size} airings=${guideAirings.size} " +
                     "ageMs=${(System.currentTimeMillis() - guideCacheSavedAtMs).coerceAtLeast(0L)}")
         } else {
-            DiagnosticLogger.log("OFFLINE_CACHE", "COMPLETE_GUIDE_NOT_FOUND")
+            // Keep the previous release's guide visible while the new strict/atomic format is
+            // populated. The old schedule format did not record batch completeness, so never
+            // promote this imported copy to the verified v2 cache.
+            val legacyChannels = legacyGuideCache.read(identity, System.currentTimeMillis())
+            val legacySchedule = legacyScheduleCache.read(identity)
+            if (legacyChannels.channels.isNotEmpty() && !legacySchedule?.second.isNullOrEmpty()) {
+                guideChannels = legacyChannels.channels.map {
+                    OtaChannel(it.identifier, it.major, it.minor, it.callSign, it.network)
+                }
+                guideAirings = legacySchedule!!.second
+                guideCacheSavedAtMs = listOf(legacyChannels.savedAtMs, legacySchedule.first)
+                    .filter { it > 0L }.minOrNull() ?: 0L
+                legacyGuideCacheRestored = true
+                DiagnosticLogger.log("OFFLINE_CACHE", "LEGACY_GUIDE_RESTORED_UNVERIFIED",
+                    "channels=${guideChannels.size} airings=${guideAirings.size} " +
+                        "ageMs=${(System.currentTimeMillis() - guideCacheSavedAtMs).coerceAtLeast(0L)}")
+            } else {
+                DiagnosticLogger.log("OFFLINE_CACHE", "COMPLETE_GUIDE_NOT_FOUND")
+            }
         }
         val recordings = offlineRecordingCache.read(identity)
         if (recordings != null) {
@@ -739,6 +768,7 @@ class MainActivity : Activity() {
                     val snapshot = refreshGuideOnWorker()
                     runOnUiThread {
                         guideCacheSavedAtMs = snapshot.savedAtMs
+                        legacyGuideCacheRestored = false
                         updateGuide(snapshot.channels, snapshot.airings)
                         status.text = "Signed in. Loaded ${snapshot.channels.size} channels and ${snapshot.airings.size} programs."
                         settingsLastRefreshText?.text = guideCacheSummary()
@@ -746,8 +776,8 @@ class MainActivity : Activity() {
                         password.visibility = View.GONE
                     }
                 } catch (guideError: Exception) {
+                    restoreOfflineCaches()
                     runOnUiThread {
-                        restoreOfflineCaches()
                         updateGuide(guideChannels, guideAirings)
                         status.text = "Signed in, but the local Tablo refresh failed; showing saved offline guide data: ${guideError.message ?: guideError.javaClass.simpleName}"
                         settingsLastRefreshText?.text = guideCacheSummary()
@@ -799,6 +829,7 @@ class MainActivity : Activity() {
                 val snapshot = refreshGuideOnWorker()
                 runOnUiThread {
                     guideCacheSavedAtMs = snapshot.savedAtMs
+                    legacyGuideCacheRestored = false
                     updateGuide(snapshot.channels, snapshot.airings)
                     guideStatusText?.text = "Local Tablo guide refreshed · ${snapshot.channels.size} channels · ${snapshot.airings.size} listings"
                     if (::status.isInitialized) status.text = "Complete offline guide saved locally."
@@ -856,9 +887,14 @@ class MainActivity : Activity() {
         if (savedAt <= 0L) return "Complete offline guide: not cached"
         val ageMs = (System.currentTimeMillis() - savedAt).coerceAtLeast(0L)
         val last = java.text.DateFormat.getDateTimeInstance().format(Date(savedAt))
-        return "Complete offline guide: ${guideChannels.size} channels, ${guideAirings.size} listings" +
-            "\nLast successful local refresh: $last\nAge: ${ageMs / 60_000L} minutes" +
-            "\nStored locally; stale data is kept until a complete replacement succeeds."
+        val cacheLabel = if (legacyGuideCacheRestored)
+            "Legacy offline guide (completeness not verified)"
+        else "Complete offline guide"
+        val detail = if (legacyGuideCacheRestored)
+            "\nReconnect to your Tablo locally to replace this legacy copy with a verified full snapshot."
+        else "\nStored locally; stale data is kept until a complete replacement succeeds."
+        return "$cacheLabel: ${guideChannels.size} channels, ${guideAirings.size} listings" +
+            "\nLast saved: $last\nAge: ${ageMs / 60_000L} minutes$detail
     }
 
     private fun refreshGuideInBackgroundIfNeeded() = refreshGuideInBackground("manual")
@@ -1722,6 +1758,8 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val LEGACY_GUIDE_PREFS = "tablostream_player_guide_prefs"
+        private const val LEGACY_GUIDE_ENVELOPE = "ota_guide_envelope"
         private const val REQUEST_EXPORT_DIAGNOSTICS = 7001
         private const val GUIDE_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
         private const val MONITOR_INTERVAL_MS = 5_000L
