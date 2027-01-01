@@ -78,6 +78,7 @@ class MainActivity : Activity() {
         getSharedPreferences("channel_resolutions", MODE_PRIVATE)
     }
     private var guideView: EpgGuideView? = null
+    private var guideUiReady = false
     private var preparedGuideData: PreparedGuideData = EpgGuideView.emptyPrepared()
     private val guidePresentationGeneration = AtomicLong(0L)
     private var guideUpdateIndicator: TextView? = null
@@ -125,39 +126,42 @@ class MainActivity : Activity() {
             return
         }
 
-        // Create the guide shell immediately. Cache I/O, JSON parsing, normalization,
-        // sorting, and grouping all happen on a worker before data reaches the view.
-        buildUi()
+        // Never show an empty guide grid. Keep a lightweight loading screen visible until
+        // a complete cached guide is prepared, or a first guide arrives from Tablo.
+        showGuideLoadingScreen("Loading saved guide…")
         val cacheLoadStarted = SystemClock.elapsedRealtime()
         worker.execute {
-            restoreOfflineCaches()
+            try {
+                restoreOfflineCaches()
+            } catch (e: Exception) {
+                DiagnosticLogger.warn("OFFLINE_CACHE", "STARTUP_CACHE_RESTORE_FAILED", "", e)
+                guideChannels = emptyList()
+                guideAirings = emptyList()
+            }
+
             val restoredChannels = guideChannels
             val restoredAirings = guideAirings
-            val prepared = EpgGuideView.prepare(restoredChannels, restoredAirings)
+            val guideAvailable = restoredChannels.isNotEmpty() && restoredAirings.isNotEmpty()
+            val prepared = EpgGuideView.prepare(
+                if (guideAvailable) restoredChannels else emptyList(),
+                if (guideAvailable) restoredAirings else emptyList()
+            )
             val cachedAge = if (guideCacheSavedAtMs > 0L)
                 System.currentTimeMillis() - guideCacheSavedAtMs else Long.MAX_VALUE
             DiagnosticLogger.log(
                 "APP",
                 "OFFLINE_FIRST_STARTUP",
-                "sessionPresent=true guideCached=${restoredChannels.isNotEmpty() && restoredAirings.isNotEmpty()} " +
-                    "recordingsCached=${recordingItems.isNotEmpty()} " +
+                "sessionPresent=true guideCached=$guideAvailable recordingsCached=${recordingItems.isNotEmpty()} " +
                     "guideAgeMs=${if (cachedAge == Long.MAX_VALUE) -1 else cachedAge} " +
                     "cacheRestoreAndPrepareMs=${SystemClock.elapsedRealtime() - cacheLoadStarted}"
             )
             runOnUiThread {
                 if (!isFinishing) {
-                    // Keep the prepared snapshot even if the user has opened another panel.
                     preparedGuideData = prepared
-                    guideView?.submitPrepared(prepared)
-                    if (currentScreen == Screen.GUIDE) {
-                        guideView?.selectedChannel()?.let { selected ->
-                            updateGuideInfo(selected, guideView?.selectedProgram())
-                        }
-                        guideStatusText?.text = if (restoredChannels.isEmpty() || restoredAirings.isEmpty()) {
-                            "No complete cached guide yet · checking your Tablo locally"
-                        } else {
-                            "Offline guide ready · ${restoredChannels.size} channels · ${restoredAirings.size} listings"
-                        }
+                    if (guideAvailable) {
+                        buildUi()
+                    } else {
+                        showGuideLoadingScreen("No saved guide · Loading from your Tablo…")
                     }
                 }
             }
@@ -463,6 +467,56 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showGuideLoadingScreen(message: String, allowRetry: Boolean = false) {
+        currentScreen = Screen.GUIDE
+        guideUiReady = false
+        guideUpdateIndicator = null
+
+        val root = FrameLayout(this).apply { setBackgroundColor(0xff0b0d12.toInt()) }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(32), dp(24), dp(32), dp(24))
+        }
+        content.addView(ProgressBar(this).apply {
+            isIndeterminate = true
+        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            bottomMargin = dp(22)
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        content.addView(TextView(this).apply {
+            text = message
+            textSize = 19f
+            gravity = Gravity.CENTER
+            setTextColor(0xffdce3ef.toInt())
+            maxWidth = dp(620)
+        })
+        if (allowRetry) {
+            content.addView(Button(this).apply {
+                text = "Retry Tablo connection"
+                setOnClickListener {
+                    showGuideLoadingScreen("Retrying your Tablo connection…")
+                    refreshGuideInBackground("startup_retry")
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(20)
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
+        }
+        root.addView(
+            content,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        )
+        setContentView(root)
+    }
+
     private fun buildUi() {
         currentScreen = Screen.GUIDE
         val view = guideView ?: EpgGuideView(this).also { created ->
@@ -519,6 +573,7 @@ class MainActivity : Activity() {
             }
         )
         setContentView(root)
+        guideUiReady = true
         guideStatusText = help
         view.selectedChannel()?.let { selected -> updateGuideInfo(selected, view.selectedProgram()) }
         if (guideChannels.isEmpty() || guideAirings.isEmpty()) {
@@ -1142,18 +1197,27 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     val message = syncResult?.message
                         ?: "Signed in. The guide could not be checked yet: ${guideError?.message ?: "local Tablo unavailable"}"
+                    val displayChannels = syncResult?.snapshot?.channels ?: guideChannels
+                    val displayAirings = syncResult?.snapshot?.airings ?: guideAirings
                     if (syncResult != null) {
                         guideCacheSavedAtMs = syncResult.snapshot.savedAtMs
                         guideServerLastUpdate = syncResult.snapshot.serverGuideLastUpdate
                         legacyGuideCacheRestored = false
-                        updateGuide(syncResult.snapshot.channels, syncResult.snapshot.airings, message)
-                    } else {
-                        updateGuide(guideChannels, guideAirings, message)
                     }
                     if (currentScreen == Screen.SIGN_IN) {
-                        buildUi()
-                        guideStatusText?.text = message
+                        if (displayChannels.isNotEmpty() && displayAirings.isNotEmpty()) {
+                            showGuideLoadingScreen("Preparing your guide…")
+                            updateGuide(displayChannels, displayAirings, message) {
+                                if (!isFinishing) {
+                                    buildUi()
+                                    guideStatusText?.text = message
+                                }
+                            }
+                        } else {
+                            showGuideLoadingScreen(message, allowRetry = api.session != null)
+                        }
                     } else {
+                        updateGuide(displayChannels, displayAirings, message)
                         status.text = message
                         email.visibility = View.GONE
                         password.visibility = View.GONE
@@ -1227,6 +1291,10 @@ class MainActivity : Activity() {
                         result.snapshot.airings != guideAirings
                     if (guideChanged) {
                         updateGuide(result.snapshot.channels, result.snapshot.airings, result.message) {
+                            if (!guideUiReady && !isFinishing) {
+                                buildUi()
+                                guideStatusText?.text = result.message
+                            }
                             finishGuideUpdateIndicator(
                                 indicatorToken,
                                 if (result.downloaded) "Guide updated" else "Guide ready"
@@ -1247,10 +1315,17 @@ class MainActivity : Activity() {
                 DiagnosticLogger.warn("GUIDE", "REFRESH_FAILED_COMPLETE_CACHE_RETAINED reason=$reason", "", e)
                 runOnUiThread {
                     finishGuideUpdateIndicator(indicatorToken)
-                    guideStatusText?.text = if (guideChannels.isNotEmpty() && guideAirings.isNotEmpty()) {
-                        "Tablo unavailable · saved guide remains available offline (${guideAirings.size} listings)"
+                    if (!guideUiReady) {
+                        showGuideLoadingScreen(
+                            "Couldn't load the guide from Tablo. Check that your ONN can reach Tablo on the local network.\n\n${e.message ?: e.javaClass.simpleName}",
+                            allowRetry = true
+                        )
                     } else {
-                        "No complete cached guide yet · connect to your Tablo on the local network"
+                        guideStatusText?.text = if (guideChannels.isNotEmpty() && guideAirings.isNotEmpty()) {
+                            "Tablo unavailable · saved guide remains available offline (${guideAirings.size} listings)"
+                        } else {
+                            "No complete cached guide yet · connect to your Tablo on the local network"
+                        }
                     }
                     if (::status.isInitialized) status.text =
                         "Guide check failed; existing saved data was retained: ${e.message ?: e.javaClass.simpleName}"
