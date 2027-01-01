@@ -59,7 +59,8 @@ data class TunerSlot(
     val inUse: Boolean,
     val recording: Boolean,
     val channelIdentifier: String,
-    val channelPath: String
+    val channelPath: String,
+    val recordingPath: String = ""
 )
 
 data class TunerSnapshot(
@@ -574,6 +575,21 @@ class TabloApi(private val context: Context) {
         DiagnosticLogger.log("RECORDINGS", "AIRING_SCHEDULED", "pathType=${airingPath.substringBeforeLast('/')}")
     }
 
+    fun unscheduleAiring(airingPath: String) {
+        require(airingPath.matches(Regex("^/guide/(series/episodes|movies/airings|sports/events|programs/airings)/[0-9]+$"))) {
+            "The selected Tablo airing path is not valid for stopping a recording."
+        }
+        val response = localRequest(
+            "PATCH", airingPath, JSONObject().put("scheduled", false).toString()
+        ) as? JSONObject ?: throw ApiException(0, "The Tablo did not confirm the stop-recording request.")
+        val state = response.optJSONObject("schedule")?.optString("state").orEmpty()
+        if (state != "none") {
+            throw ApiException(0, "The Tablo did not confirm that this airing was unscheduled.")
+        }
+        DiagnosticLogger.log("RECORDINGS", "AIRING_UNSCHEDULED",
+            "pathType=${airingPath.substringBeforeLast('/')}")
+    }
+
     fun scheduleSeriesForAiring(airingPath: String, knownSeriesPath: String = "") {
         require(airingPath.startsWith("/guide/")) { "The selected program path is not a Tablo guide path." }
         var seriesPath = knownSeriesPath
@@ -644,12 +660,25 @@ class TabloApi(private val context: Context) {
         val slots = ArrayList<TunerSlot>()
         for (i in 0 until physicalCount) {
             val item = all.optJSONObject(i) ?: continue
+            val channelPath = item.optString("channel")
+            val recordingValue = item.opt("recording")
+            val recordingPath = when (recordingValue) {
+                is String -> recordingValue
+                is JSONObject -> recordingValue.optString("path")
+                else -> ""
+            }
+            val recording = recordingPath.startsWith("/recordings/") ||
+                item.optBoolean("recording", false)
+            val channelIdentifier = item.optString("channel_identifier").ifBlank {
+                channelPath.substringAfterLast('/').takeIf(String::isNotBlank).orEmpty()
+            }
             slots += TunerSlot(
                 index = i + 1,
-                inUse = item.optBoolean("in_use", false),
-                recording = item.optBoolean("recording", false),
-                channelIdentifier = item.optString("channel_identifier"),
-                channelPath = item.optString("channel")
+                inUse = item.optBoolean("in_use", false) || recording,
+                recording = recording,
+                channelIdentifier = channelIdentifier,
+                channelPath = channelPath,
+                recordingPath = recordingPath
             )
         }
         if (slots.size != tunerCount) {
