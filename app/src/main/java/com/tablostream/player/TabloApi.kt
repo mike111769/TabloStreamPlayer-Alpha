@@ -179,7 +179,8 @@ class TabloApi(private val context: Context) {
         val batches = pathList.chunked(BATCH_SIZE)
         batches.forEachIndexed { index, batch ->
             try {
-                val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
+                // Match TabloView's local channel-enrichment request so logo metadata is included.
+                val response = localRequest("POST", "/batch?lh", JSONArray(batch).toString()) as? JSONObject
                     ?: throw ApiException(0, "The Tablo returned an invalid channel batch.")
                 batch.forEach { path ->
                     val item = response.optJSONObject(path)
