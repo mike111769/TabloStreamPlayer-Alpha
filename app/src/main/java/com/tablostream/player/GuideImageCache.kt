@@ -1,0 +1,148 @@
+package com.tablostream.player
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
+
+/** Persistent, bounded channel-logo cache. All network and disk decoding work runs off the UI thread. */
+internal class GuideImageCache(context: Context) {
+    private val directory = File(context.applicationContext.filesDir, "guide-images")
+    private val io = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "guide-image-cache").apply { isDaemon = true }
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private val pending = ConcurrentHashMap.newKeySet<String>()
+    private val memory = object : LruCache<String, Bitmap>(MEMORY_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    init { if (!directory.exists()) directory.mkdirs() }
+
+    fun bitmap(url: String): Bitmap? = if (url.isBlank()) null else memory.get(cacheKey(url))
+
+    fun prefetch(urls: Collection<String>, onChanged: () -> Unit) {
+        urls.asSequence().filter(String::isNotBlank).distinct().forEach { request(it, onChanged) }
+    }
+
+    fun request(url: String, onChanged: () -> Unit = {}) {
+        if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) return
+        val key = cacheKey(url)
+        if (memory.get(key) != null || !pending.add(key)) return
+        io.execute {
+            try {
+                val file = File(directory, "$key.img")
+                val bitmap = if (file.isFile && file.length() in 1..MAX_IMAGE_BYTES) {
+                    BitmapFactory.decodeFile(file.absolutePath) ?: fetchAndStore(url, file)
+                } else fetchAndStore(url, file)
+                if (bitmap != null) {
+                    memory.put(key, bitmap)
+                    pruneCache()
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_AVAILABLE", "source=local_cache_or_download")
+                    main.post(onChanged)
+                }
+            } catch (e: Exception) {
+                DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_UNAVAILABLE", "source=remote_or_disk", e)
+            } finally {
+                pending.remove(key)
+            }
+        }
+    }
+
+    private fun fetchAndStore(url: String, destination: File): Bitmap? {
+        val data = download(url) ?: return null
+        if (data.isEmpty() || data.size.toLong() > MAX_IMAGE_BYTES) return null
+        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
+        val temporary = File(directory, "${destination.name}.${Thread.currentThread().id}.tmp")
+        try {
+            temporary.writeBytes(data)
+            if (!temporary.renameTo(destination)) temporary.delete()
+        } catch (e: Exception) {
+            temporary.delete()
+            throw e
+        }
+        return decoded
+    }
+
+    private fun download(source: String): ByteArray? {
+        var current = URL(source)
+        for (redirect in 0..MAX_REDIRECTS) {
+            if (!current.protocol.equals("https", true) || current.userInfo != null) return null
+            val connection = current.openConnection() as? HttpsURLConnection ?: return null
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.setRequestProperty("Accept", "image/*")
+            connection.setRequestProperty("User-Agent", "TabloStreamPlayer-Alpha")
+            try {
+                val status = connection.responseCode
+                if (status in 300..399) {
+                    if (redirect == MAX_REDIRECTS) return null
+                    val location = connection.getHeaderField("Location") ?: return null
+                    val next = URL(current, location)
+                    if (!next.protocol.equals("https", true) || next.userInfo != null) return null
+                    val fromHost = current.host.lowercase()
+                    val toHost = next.host.lowercase()
+                    if (fromHost != toHost && toHost != "lighthousetv-cdn.ewscloud.com" &&
+                        toHost != "nuvy.tmsimg.com") return null
+                    current = next
+                    continue
+                }
+                if (status != HttpURLConnection.HTTP_OK) return null
+                val contentType = connection.contentType.orEmpty().substringBefore(';').trim()
+                if (!contentType.startsWith("image/") || connection.contentLengthLong > MAX_IMAGE_BYTES) return null
+                val output = ByteArrayOutputStream()
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_IMAGE_BYTES) return null
+                        output.write(buffer, 0, count)
+                    }
+                }
+                return output.toByteArray()
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
+    }
+
+    private fun pruneCache() {
+        val files = directory.listFiles { item -> item.isFile && item.name.endsWith(".img") } ?: return
+        var total = files.sumOf(File::length)
+        if (total <= MAX_DISK_CACHE_BYTES) return
+        files.sortedBy(File::lastModified).forEach { file ->
+            if (total > MAX_DISK_CACHE_BYTES) {
+                val size = file.length()
+                if (file.delete()) total -= size
+            }
+        }
+    }
+
+    private fun cacheKey(url: String): String =
+        MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    companion object {
+        private const val MEMORY_CACHE_KB = 12 * 1024
+        private const val MAX_IMAGE_BYTES = 2L * 1024L * 1024L
+        private const val MAX_DISK_CACHE_BYTES = 64L * 1024L * 1024L
+        private const val CONNECT_TIMEOUT_MS = 8000
+        private const val READ_TIMEOUT_MS = 10000
+        private const val MAX_REDIRECTS = 3
+    }
+}
