@@ -406,7 +406,7 @@ internal class EpgGuideView(context: Context) : View(context) {
                 val currentHourStart = floor(
                     System.currentTimeMillis().toDouble() / HOUR_MS
                 ).toLong() * HOUR_MS
-                if (selectedTimeMs <= currentHourStart) {
+                if (timelineStartMs() <= currentHourStart) {
                     onOpenSidebar?.invoke()
                 } else {
                     selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS)
