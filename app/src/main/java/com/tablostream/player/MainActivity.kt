@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -72,6 +73,7 @@ class MainActivity : Activity() {
     private var guideCacheSavedAtMs: Long = 0L
     private var recordingCacheSavedAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var localProbe: Runnable? = null
     private var activeWatchStartedElapsedMs: Long = 0L
     private var currentScreen = Screen.GUIDE
@@ -165,6 +167,34 @@ class MainActivity : Activity() {
                 "activeNetworkPresent=${current != null} validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}")
         } catch (e: Exception) {
             DiagnosticLogger.warn("NETWORK", "NETWORK_MONITOR_REGISTER_FAILED", "", e)
+        }
+        try {
+            val wifiRequest = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    DiagnosticLogger.log("NETWORK", "WIFI_LINK_AVAILABLE",
+                        "networkHandle=${network.networkHandle}")
+                }
+
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    DiagnosticLogger.log("NETWORK", "WIFI_LINK_CAPABILITIES",
+                        "networkHandle=${network.networkHandle} internetCapability=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
+                            "validated=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} " +
+                            "notMetered=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}")
+                }
+
+                override fun onLost(network: Network) {
+                    DiagnosticLogger.warn("NETWORK", "WIFI_LINK_LOST",
+                        "networkHandle=${network.networkHandle}")
+                }
+            }
+            manager.registerNetworkCallback(wifiRequest, wifiCallback)
+            wifiNetworkCallback = wifiCallback
+            DiagnosticLogger.log("NETWORK", "WIFI_LINK_MONITOR_REGISTERED")
+        } catch (e: Exception) {
+            DiagnosticLogger.warn("NETWORK", "WIFI_LINK_MONITOR_REGISTER_FAILED", "", e)
         }
     }
 
@@ -708,6 +738,7 @@ class MainActivity : Activity() {
                 try {
                     val snapshot = refreshGuideOnWorker()
                     runOnUiThread {
+                        guideCacheSavedAtMs = snapshot.savedAtMs
                         updateGuide(snapshot.channels, snapshot.airings)
                         status.text = "Signed in. Loaded ${snapshot.channels.size} channels and ${snapshot.airings.size} programs."
                         settingsLastRefreshText?.text = guideCacheSummary()
@@ -1636,6 +1667,15 @@ class MainActivity : Activity() {
             DiagnosticLogger.warn("NETWORK", "NETWORK_MONITOR_UNREGISTER_FAILED", "", e)
         }
         networkCallback = null
+        try {
+            wifiNetworkCallback?.let { callback ->
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                    .unregisterNetworkCallback(callback)
+            }
+        } catch (e: Exception) {
+            DiagnosticLogger.warn("NETWORK", "WIFI_LINK_MONITOR_UNREGISTER_FAILED", "", e)
+        }
+        wifiNetworkCallback = null
         diagnosticsExecutor.shutdownNow()
         activeWatchStartedElapsedMs = 0L
         DiagnosticLogger.log("APP", "ACTIVITY_DESTROYED", "screen=$currentScreen")
@@ -1654,5 +1694,12 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_EXPORT_DIAGNOSTICS = 7001
         private const val GUIDE_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        private const val MONITOR_INTERVAL_MS = 5_000L
+        private const val SNAPSHOT_INTERVAL_MS = 15_000L
+        private const val READY_STALL_THRESHOLD_MS = 10_000L
+        private const val FRAME_STALL_THRESHOLD_MS = 10_000L
+        private const val BUFFERING_STALL_THRESHOLD_MS = 20_000L
+        private const val STALL_LOG_COOLDOWN_MS = 15_000L
+        private const val LOCAL_TABLO_PROBE_INTERVAL_MS = 60_000L
     }
 }
