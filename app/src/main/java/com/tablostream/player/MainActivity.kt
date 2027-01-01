@@ -944,6 +944,8 @@ class MainActivity : Activity() {
     }
 
     private fun stopNativePlayback(reloadGuide: Boolean) {
+        stopLocalTabloProbeMonitor()
+        activeWatchStartedElapsedMs = 0L
         NativeFfmpeg.stopPlayback()
         nativeSurfaceView = null
         nativePlaybackThread = null
@@ -1176,11 +1178,14 @@ class MainActivity : Activity() {
         var audioUnderrunCount = 0L
         var videoFrameOffsetTotalUs = 0L
         var videoFrameOffsetSamples = 0L
+        var videoDecoderCounters: androidx.media3.decoder.DecoderCounters? = null
+        var audioDecoderCounters: androidx.media3.decoder.DecoderCounters? = null
         exo.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioEnabled(
                 eventTime: AnalyticsListener.EventTime,
                 decoderCounters: androidx.media3.decoder.DecoderCounters
             ) {
+                audioDecoderCounters = decoderCounters
                 DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_ENABLED",
                     "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount}")
             }
@@ -1231,6 +1236,7 @@ class MainActivity : Activity() {
                 eventTime: AnalyticsListener.EventTime,
                 decoderCounters: androidx.media3.decoder.DecoderCounters
             ) {
+                videoDecoderCounters = decoderCounters
                 DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_ENABLED",
                     "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount}")
             }
@@ -1301,12 +1307,21 @@ class MainActivity : Activity() {
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData
             ) {
-                DiagnosticLogger.log(
-                    "MEDIA3_IO",
-                    "LOAD_COMPLETED",
+                DiagnosticLogger.log("MEDIA3_IO", "LOAD_COMPLETED",
                     "playbackSession=$playbackSession task=${loadEventInfo.loadTaskId} type=${mediaLoadData.dataType} " +
-                        "bytesLoaded=${loadEventInfo.bytesLoaded} elapsedMs=${loadEventInfo.elapsedRealtimeMs - loadEventInfo.loadDurationMs}"
-                )
+                        "bytesLoaded=${loadEventInfo.bytesLoaded} durationMs=${loadEventInfo.loadDurationMs} " +
+                        "mediaStartMs=${mediaLoadData.mediaStartTimeMs} mediaEndMs=${mediaLoadData.mediaEndTimeMs}")
+            }
+
+            override fun onLoadCanceled(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData
+            ) {
+                DiagnosticLogger.warn("MEDIA3_IO", "LOAD_CANCELED",
+                    "playbackSession=$playbackSession task=${loadEventInfo.loadTaskId} " +
+                        "type=${mediaLoadData.dataType} bytesLoaded=${loadEventInfo.bytesLoaded} " +
+                        "durationMs=${loadEventInfo.loadDurationMs}")
             }
 
             override fun onLoadError(
@@ -1371,27 +1386,102 @@ class MainActivity : Activity() {
         })
 
         val monitor = object : Runnable {
+            private var lastPositionMs = -1L
+            private var lastPositionProgressElapsed = SystemClock.elapsedRealtime()
+            private var lastRenderedFrames = -1
+            private var lastFrameProgressElapsed = SystemClock.elapsedRealtime()
+            private var lastState = exo.playbackState
+            private var stateSinceElapsed = SystemClock.elapsedRealtime()
+            private var lastStallLogElapsed = 0L
+            private var lastSnapshotElapsed = 0L
+            private var lastDroppedFrames = 0L
+
             override fun run() {
-                if (player !== exo) return
-                val stateName = when (exo.playbackState) {
+                if (player !== exo || activePlaybackSession != playbackSession) return
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val position = exo.currentPosition
+                val state = exo.playbackState
+                val stateName = when (state) {
                     Player.STATE_IDLE -> "IDLE"
                     Player.STATE_BUFFERING -> "BUFFERING"
                     Player.STATE_READY -> "READY"
                     Player.STATE_ENDED -> "ENDED"
                     else -> "UNKNOWN"
                 }
-                DiagnosticLogger.log(
-                    "MEDIA3",
-                    "SUSTAINED_PLAYBACK",
-                    "playbackSession=$playbackSession channel=${channel.displayName} state=${stateName} isPlaying=${exo.isPlaying} " +
-                        "positionMs=${exo.currentPosition} bufferedPositionMs=${exo.bufferedPosition} " +
-                        "droppedVideoFrames=${droppedVideoFrames}"
-                )
-                media3Handler.postDelayed(this, 15_000L)
+                if (state != lastState) {
+                    DiagnosticLogger.log("MEDIA3", "MONITOR_STATE_TRANSITION",
+                        "playbackSession=$playbackSession from=$lastState to=$state stateName=$stateName " +
+                            "stateDurationMs=${nowElapsed - stateSinceElapsed}")
+                    lastState = state
+                    stateSinceElapsed = nowElapsed
+                    if (state == Player.STATE_READY) {
+                        lastPositionMs = position
+                        lastPositionProgressElapsed = nowElapsed
+                    }
+                }
+                if (lastPositionMs < 0L || position > lastPositionMs + 80L) {
+                    lastPositionMs = position
+                    lastPositionProgressElapsed = nowElapsed
+                }
+
+                val videoCounters = videoDecoderCounters
+                val renderedFrames = if (videoCounters != null) {
+                    videoCounters.ensureUpdated()
+                    videoCounters.renderedOutputBufferCount
+                } else -1
+                if (renderedFrames >= 0 && (lastRenderedFrames < 0 || renderedFrames > lastRenderedFrames)) {
+                    lastRenderedFrames = renderedFrames
+                    lastFrameProgressElapsed = nowElapsed
+                }
+                val droppedDelta = (droppedVideoFrames - lastDroppedFrames).coerceAtLeast(0L)
+                lastDroppedFrames = droppedVideoFrames
+
+                val readyWithoutPosition = state == Player.STATE_READY && exo.playWhenReady &&
+                    nowElapsed - lastPositionProgressElapsed >= READY_STALL_THRESHOLD_MS
+                val bufferingTooLong = state == Player.STATE_BUFFERING && exo.playWhenReady &&
+                    nowElapsed - stateSinceElapsed >= BUFFERING_STALL_THRESHOLD_MS
+                val framesStopped = state == Player.STATE_READY && exo.playWhenReady &&
+                    renderedFrames >= 0 && nowElapsed - lastFrameProgressElapsed >= FRAME_STALL_THRESHOLD_MS
+                if ((readyWithoutPosition || bufferingTooLong || framesStopped) &&
+                    nowElapsed - lastStallLogElapsed >= STALL_LOG_COOLDOWN_MS) {
+                    lastStallLogElapsed = nowElapsed
+                    val event = when {
+                        bufferingTooLong -> "BUFFERING_STALL_DETECTED"
+                        readyWithoutPosition -> "PLAYBACK_POSITION_STALL_DETECTED"
+                        else -> "VIDEO_RENDER_STALL_DETECTED"
+                    }
+                    DiagnosticLogger.warn("MEDIA3_STALL", event,
+                        "playbackSession=$playbackSession channelId=${channel.identifier} state=$stateName " +
+                            "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
+                            "suppressionReason=${exo.playbackSuppressionReason} positionMs=$position " +
+                            "bufferedPositionMs=${exo.bufferedPosition} isLoading=${exo.isLoading} " +
+                            "positionNoProgressMs=${nowElapsed - lastPositionProgressElapsed} " +
+                            "videoNoRenderMs=${if (renderedFrames >= 0) nowElapsed - lastFrameProgressElapsed else -1} " +
+                            "renderedFrames=$renderedFrames droppedFramesDelta=$droppedDelta " +
+                            "totalDroppedFrames=$droppedVideoFrames audioUnderruns=$audioUnderrunCount " +
+                            "watchSessionAgeMs=${watchSessionAgeMs()}")
+                }
+
+                if (nowElapsed - lastSnapshotElapsed >= SNAPSHOT_INTERVAL_MS) {
+                    lastSnapshotElapsed = nowElapsed
+                    val audioCounters = audioDecoderCounters
+                    if (audioCounters != null) audioCounters.ensureUpdated()
+                    DiagnosticLogger.log("MEDIA3", "SUSTAINED_PLAYBACK_SNAPSHOT",
+                        "playbackSession=$playbackSession channelId=${channel.identifier} state=$stateName " +
+                            "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
+                            "suppressionReason=${exo.playbackSuppressionReason} isLoading=${exo.isLoading} " +
+                            "positionMs=$position bufferedPositionMs=${exo.bufferedPosition} " +
+                            "positionNoProgressMs=${nowElapsed - lastPositionProgressElapsed} " +
+                            "videoRenderedFrames=$renderedFrames videoNoRenderMs=${if (renderedFrames >= 0) nowElapsed - lastFrameProgressElapsed else -1} " +
+                            "droppedFramesTotal=$droppedVideoFrames droppedFramesDelta=$droppedDelta " +
+                            "audioUnderruns=$audioUnderrunCount audioRenderedBuffers=${audioCounters?.renderedOutputBufferCount ?: -1} " +
+                            "watchSessionAgeMs=${watchSessionAgeMs()}")
+                }
+                media3Handler.postDelayed(this, MONITOR_INTERVAL_MS)
             }
         }
         media3Monitor = monitor
-        media3Handler.postDelayed(monitor, 15_000L)
+        media3Handler.postDelayed(monitor, MONITOR_INTERVAL_MS)
 
         val item = MediaItem.Builder()
             .setUri(playlistUrl)
@@ -1400,6 +1490,42 @@ class MainActivity : Activity() {
         exo.setMediaItem(item)
         exo.prepare()
         exo.playWhenReady = true
+    }
+
+    private fun watchSessionAgeMs(): Long =
+        if (activeWatchStartedElapsedMs > 0L)
+            (SystemClock.elapsedRealtime() - activeWatchStartedElapsedMs).coerceAtLeast(0L)
+        else -1L
+
+    private fun startLocalTabloProbeMonitor(playbackSession: String) {
+        stopLocalTabloProbeMonitor()
+        val probe = object : Runnable {
+            override fun run() {
+                if (activePlaybackSession != playbackSession || player == null) return
+                diagnosticsExecutor.execute {
+                    try {
+                        api.probeLocalTablo()
+                    } catch (_: Exception) {
+                        // probeLocalTablo records the failure; never disturb the playback thread.
+                    } finally {
+                        media3Handler.post {
+                            if (activePlaybackSession == playbackSession && player != null) {
+                                media3Handler.postDelayed(this, LOCAL_TABLO_PROBE_INTERVAL_MS)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        localProbe = probe
+        media3Handler.postDelayed(probe, LOCAL_TABLO_PROBE_INTERVAL_MS)
+        DiagnosticLogger.log("NETWORK", "LOCAL_TABLO_PROBE_MONITOR_STARTED",
+            "playbackSession=$playbackSession intervalMs=$LOCAL_TABLO_PROBE_INTERVAL_MS")
+    }
+
+    private fun stopLocalTabloProbeMonitor() {
+        localProbe?.let(media3Handler::removeCallbacks)
+        localProbe = null
     }
 
     private fun startPlaybackClock(playbackSession: String) {
@@ -1423,6 +1549,7 @@ class MainActivity : Activity() {
     private fun stopPlayback(reloadGuide: Boolean) {
         media3Monitor?.let(media3Handler::removeCallbacks)
         media3Monitor = null
+        stopLocalTabloProbeMonitor()
         stopPlaybackClock()
         val oldPlayer = player
         player = null
@@ -1435,6 +1562,7 @@ class MainActivity : Activity() {
         }
         DiagnosticLogger.log("PLAYBACK", "STREAM_SESSION_TERMINATED", "playbackSession=$activePlaybackSession tokenPresent=${activeWatchToken.isNotBlank()}")
         activePlaybackSession = ""
+        activeWatchStartedElapsedMs = 0L
         playbackClock = null
         val token = activeWatchToken
         activeWatchToken = ""
@@ -1474,6 +1602,7 @@ class MainActivity : Activity() {
         NativeFfmpeg.stopPlayback()
         media3Monitor?.let(media3Handler::removeCallbacks)
         media3Monitor = null
+        stopLocalTabloProbeMonitor()
         val oldPlayer = player
         player = null
         stopPlaybackClock()
