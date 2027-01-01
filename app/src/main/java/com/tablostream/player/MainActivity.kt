@@ -1047,18 +1047,28 @@ class MainActivity : Activity() {
             cached.serverGuideLastUpdate == serverRevision) {
             DiagnosticLogger.log("OFFLINE_CACHE", "LOCAL_MD5_VALID_SERVER_GUIDE_REVISION_MATCH",
                 "reason=$reason channels=${cached.channels.size} airings=${cached.airings.size}")
+            val enrichedChannels = enrichChannelLogosFromTabloMetadata(cached.channels)
+            if (enrichedChannels != cached.channels) {
+                offlineGuideStore.write(identity, enrichedChannels, cached.airings,
+                    cached.savedAtMs, cached.serverGuideLastUpdate)
+            }
             return GuideSyncResult(
-                GuideSnapshot(cached.channels, cached.airings, cached.savedAtMs, serverRevision),
+                GuideSnapshot(enrichedChannels, cached.airings, cached.savedAtMs, serverRevision),
                 false,
-                "Saved guide verified · Tablo guide has not changed · ${cached.channels.size} channels"
+                "Saved guide verified · Tablo guide has not changed · ${enrichedChannels.size} channels"
             )
         }
         if (cached != null && serverRevision.isBlank() && cacheAge != null &&
             cacheAge <= GUIDE_REFRESH_INTERVAL_MS) {
             DiagnosticLogger.log("OFFLINE_CACHE", "SERVER_REVISION_MISSING_USING_FRESH_MD5_VALID_CACHE",
                 "reason=$reason ageMs=$cacheAge")
+            val enrichedChannels = enrichChannelLogosFromTabloMetadata(cached.channels)
+            if (enrichedChannels != cached.channels) {
+                offlineGuideStore.write(identity, enrichedChannels, cached.airings,
+                    cached.savedAtMs, cached.serverGuideLastUpdate)
+            }
             return GuideSyncResult(
-                GuideSnapshot(cached.channels, cached.airings, cached.savedAtMs, cached.serverGuideLastUpdate),
+                GuideSnapshot(enrichedChannels, cached.airings, cached.savedAtMs, cached.serverGuideLastUpdate),
                 false,
                 "Saved guide MD5 verified · Tablo revision unavailable · using recent saved guide"
             )
@@ -1072,9 +1082,46 @@ class MainActivity : Activity() {
             "Guide updated from Tablo and saved locally · ${downloaded.channels.size} channels · ${downloaded.airings.size} listings")
     }
 
+    /**
+     * Supplement missing local channel artwork with the logo URLs Tablo exposes in its cloud guide
+     * metadata. Never require WAN access for the guide: offline/invalid-WAN cases keep local data.
+     */
+    private fun enrichChannelLogosFromTabloMetadata(channels: List<OtaChannel>): List<OtaChannel> {
+        val missingIds = channels.filter { it.logoUrl.isBlank() }
+            .mapTo(LinkedHashSet(), OtaChannel::identifier)
+        if (missingIds.isEmpty()) return channels
+
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = connectivity.activeNetwork
+        val validatedInternet = active?.let(connectivity::getNetworkCapabilities)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        if (!validatedInternet) {
+            DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_SKIPPED",
+                "reason=no_validated_internet missing=${missingIds.size}")
+            return channels
+        }
+
+        val logos = try {
+            api.fetchCloudChannelLogos(missingIds)
+        } catch (e: Exception) {
+            DiagnosticLogger.warn("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_FALLBACK_FAILED", "", e)
+            emptyMap()
+        }
+        if (logos.isEmpty()) return channels
+        val enriched = channels.map { channel ->
+            val logo = logos[channel.identifier]
+            if (channel.logoUrl.isBlank() && !logo.isNullOrBlank()) channel.copy(logoUrl = logo) else channel
+        }
+        val added = enriched.count { it.logoUrl.isNotBlank() } - channels.count { it.logoUrl.isNotBlank() }
+        DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_MERGED",
+            "added=$added unresolved=${(missingIds.size - logos.size).coerceAtLeast(0)} totalChannels=${channels.size}")
+        return enriched
+    }
+
     private fun refreshGuideOnWorker(serverGuideLastUpdate: String = ""): GuideSnapshot {
-        val loadedChannels = api.fetchOtaChannels()
-        if (loadedChannels.isEmpty()) throw ApiException(0, "Tablo returned an empty local channel list.")
+        val localChannels = api.fetchOtaChannels()
+        if (localChannels.isEmpty()) throw ApiException(0, "Tablo returned an empty local channel list.")
+        val loadedChannels = enrichChannelLogosFromTabloMetadata(localChannels)
         val loadedAirings = api.fetchGuideAirings { completed, total ->
             if (completed % 20 == 0 || completed == total) {
                 DiagnosticLogger.log("GUIDE", "AIRINGS_PROGRESS", "batches=$completed totalBatches=$total")
