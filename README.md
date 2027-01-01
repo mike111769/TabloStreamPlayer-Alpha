@@ -9,7 +9,7 @@ An experimental Android TV player for live Tablo television streams.
 **[Download TabloStream Player Alpha v0.1.0-alpha.2 APK](https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.2/tablo-stream-player-alpha-debug.apk)**
 
 - Package: `com.tablostream.player.alpha.mediadev`
-- Version: `0.1.0-alpha.1`
+- Version: `0.1.0-alpha.2` (version code `3`)
 - Initial target: 32-bit ARMv7 (`armeabi-v7a`)
 
 This prerelease contains the current offline-first guide, diagnostic, recording-library, and Media3 live-player work. It is an experimental debug APK for the 32-bit ARMv7 ONN test target.
@@ -50,7 +50,7 @@ A GitHub Actions build is configured for the `offline-first-guide-diagnostics` b
 
 ## Project history
 
-This standalone repository contains the tracked source tree and Git history imported from the original repository's [`alpha-media3` branch](https://github.com/mike111769/TabloStreamPlayer/tree/alpha-media3), whose original source tip is [`b4c9422`](https://github.com/mike111769/TabloStreamPlayer/commit/b4c942221614da645ad17ea061c1a653a71772a8). The original repository remains unchanged.
+This standalone repository contains the tracked source tree and Git history imported from the original repository's [`alpha-media3` branch](https://github.com/mike111769/TabloStreamPlayer/tree/alpha-media3), whose original source tip is [`b4c9422`](https://github.com/mike111769/TabloStreamPlayer/commit/b4c942221614da645ad17ea061c1a653a71772a8). The original repository remains the public release home; its main branch now contains the workflow that publishes versioned APKs built from pinned commits in this Alpha source repository.
 
 For the earlier project and development history, see [TabloStreamPlayer](https://github.com/mike111769/TabloStreamPlayer).
 

@@ -1,3 +1,67 @@
+# Latest project checkpoint — January 1, 2027
+
+> This is the authoritative current state. Older dated sections below remain as historical records; earlier pending tasks, unverified notes, version references, and release-location statements are superseded by this checkpoint and [ONN-TESTING-GROUNDS.md](ONN-TESTING-GROUNDS.md).
+
+## Active source and test environment
+
+- Source repository: `mike111769/TabloStreamPlayer-Alpha`
+- Active branch: `offline-first-guide-diagnostics`
+- Current version: **`0.1.0-alpha.2`**, Android `versionCode=3`
+- Next planned version: `0.1.0-alpha.3`, `versionCode=4`
+- Debug package: `com.tablostream.player.alpha.mediadev`
+- APK output: `app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk`
+- Local checkout: `~/Git/TabloStreamPlayer-Alpha-Local`
+- ONN: Android 14 / API 34, Amlogic S4, 32-bit ARMv7, ADB `192.168.0.137:5555`.
+
+## January 1 ONN test: live recording workflow passed
+
+The user tested the replacement ExoPlayer gear-menu Player Options on the ONN and confirmed this complete sequence:
+
+1. Opened live TV on a channel whose current program was already recording.
+2. The app offered Stop Recording for that airing.
+3. Stopped it without leaving live playback.
+4. Waited for Tablo to finalize the recording and played it successfully.
+5. Started a second current-program recording, stopped it, waited for finalization, and played it successfully.
+
+Playback Speed and Audio Track remain in the same Player Options panel. Player Record/Stop applies to one currently airing guide program only. Series and future-airing scheduling remain in the guide workflow. The gear panel is the known-good baseline; do not add a separate RECORD overlay.
+
+## KHOU observation
+
+The user tentatively noticed stutter during live *Dateline* on KHOU. Exiting and re-entering cleared the apparent stutter; the recording later played smoothly. This is one uncertain observation, not a confirmed regression or diagnosed cause. Preserve decoder, deinterlacing, buffering, synchronization, and aspect-ratio behavior until further evidence exists.
+
+## Alpha 2 public release
+
+- Public release repository: `mike111769/TabloStreamPlayer`.
+- Release: https://github.com/mike111769/TabloStreamPlayer/releases/tag/v0.1.0-alpha.2
+- APK: https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.2/tablo-stream-player-alpha-debug.apk
+- Asset size: `79,091,752` bytes.
+- SHA-256: `cf7b4dcd4b26e1e1c0eff82a249b32520c977ebf030b453940d8a1fc560e8248`.
+- Release Actions run `53206241439` completed successfully: assemble, APK verification, and release asset upload all passed.
+- Exact Alpha source commit pinned into the release build: `70383386c4c328bf82a8d0f94de8ce7fb1ae1610`.
+- Parent repository main contains `.github/workflows/publish-alpha-release.yml`, which builds from a pinned Alpha source commit and publishes the corresponding asset.
+- Alpha repository `.github/workflows/android-build.yml` remains artifact-only for ordinary development pushes.
+- Alpha README download link and version line are now aligned with the published parent-repository release.
+
+The pinned Alpha source commit was followed by documentation/release-destination cleanup only; no app-source code changed after the release's pinned commit.
+
+## Install distinction
+
+The user tested the feature implementation with the local build before the version-only bump. Alpha 2 advanced the Android versionCode to 3. The GitHub APK is a CI-signed debug build and has not been separately installed on the ONN; use a local build and `adb install -r` for future ONN updates. Never uninstall or clear app data.
+
+## Next ideas
+
+- Preserve gear-menu Record/Stop for now.
+- Revisit placing Record/Stop in the bottom controls when remote OK reveals them; long-press is another option. Do not reintroduce a floating overlay or hijack GUIDE MENU.
+- Later recording management: safe Delete for completed recordings, validated Export/download, clearer in-progress/finalizing/ready state, and library refresh after finalization.
+- Keep live current-airing recording separate from future and series scheduling.
+- Preserve cached guide startup, logos, 30-minute guide navigation, guide position, sidebar labels, aspect ratio, and speed/audio options.
+- Monitor KHOU live stutter and the earlier one-time audio-after-force-close observation; gather evidence before changing playback behavior.
+- Keep Wi-Fi keep-alive review on the test checklist; verify the intended value before changing it.
+
+See [ONN-TESTING-GROUNDS.md](ONN-TESTING-GROUNDS.md) for repeatable test procedures, diagnostics, install safeguards, and the fuller backlog.
+
+---
+
 # Current Alpha Media3 development (2026-12-29)
 
 **Worktree:** `/home/mike/Git/TabloStreamPlayer-Media3-Dev`
