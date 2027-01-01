@@ -70,6 +70,7 @@ class MainActivity : Activity() {
     private var guideStatusText: TextView? = null
     private var guideInfoText: TextView? = null
     private var guideCacheSavedAtMs: Long = 0L
+    private var recordingCacheSavedAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var localProbe: Runnable? = null
     private var activeWatchStartedElapsedMs: Long = 0L
@@ -101,6 +102,90 @@ class MainActivity : Activity() {
             // Guide and account metadata refresh through the local Tablo LAN API; no WAN is required.
             refreshGuideInBackground("startup")
         }
+    }
+
+    private fun restoreOfflineCaches() {
+        val identity = currentGuideIdentity() ?: return
+        val guideSnapshot = offlineGuideStore.read(identity)
+        if (guideSnapshot != null) {
+            guideChannels = guideSnapshot.channels
+            guideAirings = guideSnapshot.airings
+            guideCacheSavedAtMs = guideSnapshot.savedAtMs
+            DiagnosticLogger.log("OFFLINE_CACHE", "COMPLETE_GUIDE_RESTORED",
+                "channels=${guideChannels.size} airings=${guideAirings.size} " +
+                    "ageMs=${(System.currentTimeMillis() - guideCacheSavedAtMs).coerceAtLeast(0L)}")
+        } else {
+            DiagnosticLogger.log("OFFLINE_CACHE", "COMPLETE_GUIDE_NOT_FOUND")
+        }
+        val recordings = offlineRecordingCache.read(identity)
+        if (recordings != null) {
+            recordingItems = recordings.recordings
+            recordingCacheSavedAtMs = recordings.savedAtMs
+            DiagnosticLogger.log("OFFLINE_CACHE", "RECORDING_METADATA_RESTORED",
+                "recordings=${recordingItems.size} ageMs=${(System.currentTimeMillis() - recordingCacheSavedAtMs).coerceAtLeast(0L)}")
+        }
+    }
+
+    private fun registerNetworkDiagnostics() {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                DiagnosticLogger.log("NETWORK", "DEFAULT_NETWORK_AVAILABLE", "networkHandle=${network.networkHandle}")
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                val transports = buildList {
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETHERNET")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELLULAR")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("BLUETOOTH")
+                }.joinToString(",").ifBlank { "UNKNOWN" }
+                DiagnosticLogger.log("NETWORK", "DEFAULT_NETWORK_CAPABILITIES",
+                    "networkHandle=${network.networkHandle} transports=$transports " +
+                        "internet=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
+                        "validated=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} " +
+                        "notMetered=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}")
+            }
+
+            override fun onLost(network: Network) {
+                DiagnosticLogger.warn("NETWORK", "DEFAULT_NETWORK_LOST", "networkHandle=${network.networkHandle}")
+            }
+
+            override fun onUnavailable() {
+                DiagnosticLogger.warn("NETWORK", "NETWORK_REQUEST_UNAVAILABLE")
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+            val current = manager.activeNetwork
+            val caps = current?.let(manager::getNetworkCapabilities)
+            DiagnosticLogger.log("NETWORK", "NETWORK_MONITOR_REGISTERED",
+                "activeNetworkPresent=${current != null} validated=${caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}")
+        } catch (e: Exception) {
+            DiagnosticLogger.warn("NETWORK", "NETWORK_MONITOR_REGISTER_FAILED", "", e)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        DiagnosticLogger.log("APP", "ACTIVITY_ON_START", "screen=$currentScreen")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DiagnosticLogger.log("APP", "ACTIVITY_ON_RESUME", "screen=$currentScreen")
+    }
+
+    override fun onPause() {
+        DiagnosticLogger.log("APP", "ACTIVITY_ON_PAUSE", "screen=$currentScreen")
+        super.onPause()
+    }
+
+    override fun onStop() {
+        DiagnosticLogger.log("APP", "ACTIVITY_ON_STOP", "screen=$currentScreen")
+        super.onStop()
     }
 
     private fun buildUi() {
@@ -277,11 +362,8 @@ class MainActivity : Activity() {
         root.addView(password)
         root.addView(login)
         root.addView(guide)
-        val now = System.currentTimeMillis()
-        val savedAt = currentGuideIdentity()?.let { scheduleCache.read(it)?.first }
         settingsLastRefreshText = TextView(this).apply {
-            text = if (savedAt == null) "Guide cache: no program schedule cached" else
-                "Guide cache: ${guideChannels.size} channels, ${guideAirings.size} programs\nLast refreshed: ${java.text.DateFormat.getDateTimeInstance().format(Date(savedAt))}\nAge: ${(now - savedAt).coerceAtLeast(0L) / 60_000L} minutes"
+            text = guideCacheSummary()
             textSize = 16f
             setTextColor(0xffc2d0d9.toInt())
             setPadding(0, dp(12), 0, dp(8))
@@ -292,7 +374,7 @@ class MainActivity : Activity() {
         })
         root.addView(sidebarButton("Export Diagnostics") { exportDiagnostics() })
         root.addView(TextView(this).apply {
-            text = "Persistent log: /data/user/0/com.tablostream.player.alpha.mediadev/files/diagnostics/diagnostics.log\nRotation: 2 MiB per file; current plus 3 backups\nADB: adb -s 192.168.0.137:5555 exec-out run-as com.tablostream.player.alpha.mediadev cat files/diagnostics/diagnostics.log"
+            text = "Persistent structured diagnostics · bounded rotating files · wall + monotonic timestamps\nExport Diagnostics creates a ZIP of the available app logs and incident timeline."
             textSize = 13f
             setTextColor(0xffa9bac5.toInt())
             setPadding(0, dp(8), 0, dp(8))
@@ -368,25 +450,33 @@ class MainActivity : Activity() {
             }
             if (recordings.isNotEmpty()) list.getChildAt(0).requestFocus()
         }
-        if (recordingItems.isNotEmpty()) renderRecordings(recordingItems, "${recordingItems.size} recordings available")
         if (recordingItems.isNotEmpty()) {
-            DiagnosticLogger.log("RECORDINGS", "CACHED_LIST_RESTORED", "recordings=${recordingItems.size}")
-            return
+            val ageMinutes = if (recordingCacheSavedAtMs > 0L)
+                (System.currentTimeMillis() - recordingCacheSavedAtMs).coerceAtLeast(0L) / 60_000L else -1L
+            renderRecordings(recordingItems, "Saved local copy · ${recordingItems.size} recordings · age ${ageMinutes} min")
+            DiagnosticLogger.log("RECORDINGS", "CACHED_LIST_RESTORED", "recordings=${recordingItems.size} ageMinutes=$ageMinutes")
         }
+        DiagnosticLogger.log("RECORDINGS", "LIBRARY_SCREEN_OPENED", "cached=${recordingItems.size}")
         worker.execute {
             try {
                 val recordings = api.fetchRecordings()
+                val identity = currentGuideIdentity() ?: throw ApiException(401, "Tablo session is unavailable.")
+                offlineRecordingCache.write(identity, recordings, System.currentTimeMillis())
                 runOnUiThread {
                     recordingItems = recordings
-                    renderRecordings(recordings, if (recordings.isEmpty()) "The Tablo returned no completed recordings." else "${recordings.size} recordings available")
+                    recordingCacheSavedAtMs = System.currentTimeMillis()
+                    renderRecordings(recordings,
+                        if (recordings.isEmpty()) "Tablo reports no recordings." else "Updated local copy · ${recordings.size} recordings")
                 }
             } catch (e: Exception) {
+                DiagnosticLogger.warn("RECORDINGS", "LIBRARY_REFRESH_FAILED_CACHE_RETAINED", "", e)
                 runOnUiThread {
-                    message.text = if (recordingItems.isNotEmpty()) "Refresh failed; showing previously loaded recordings." else "Could not load Tablo recordings: ${e.message ?: e.javaClass.simpleName}"
+                    message.text = if (recordingItems.isNotEmpty())
+                        "Tablo unavailable · showing saved local copy (${recordingItems.size} recordings)"
+                    else "No local recording list is cached. Tablo could not be reached: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
         }
-        DiagnosticLogger.log("RECORDINGS", "LIBRARY_SCREEN_OPENED")
     }
 
     private fun recordingLabel(recording: TabloRecording): String {
@@ -413,7 +503,7 @@ class MainActivity : Activity() {
                 val stream = api.startRecordingWatch(recording.path)
                 activeWatchToken = stream.token
                 runOnUiThread {
-                    DiagnosticLogger.log("PLAYBACK", "RECORDING_SELECTED", "title=${recording.title}")
+                    DiagnosticLogger.log("PLAYBACK", "RECORDING_SELECTED", "recordingPathPresent=true")
                     showPlayer(recordingAsChannel(recording), stream.playlistUrl)
                 }
             } catch (e: Exception) {
