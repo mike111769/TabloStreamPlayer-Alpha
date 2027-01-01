@@ -84,7 +84,7 @@ internal class GuideImageCache(context: Context) {
         val decoded = BitmapFactory.decodeByteArray(data, 0, data.size)
         if (decoded == null) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_DECODE_FAILED",
-                "host=${URL(url).host} bytes=${data.size} signature=${data.take(8).joinToString("") { "%02x".format(it) }}")
+                "host=${URL(url).host} bytes=${data.size} signature=${data.take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }}")
             return null
         }
         val temporary = File(directory, "${destination.name}.${Thread.currentThread().id}.tmp")
