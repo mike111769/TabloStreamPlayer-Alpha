@@ -261,6 +261,13 @@ object DiagnosticLogger {
         ).replace(result) { "${it.groupValues[1]}[REDACTED]" }
         result = Regex("""(?i)\bBearer\s+[^\s,;]+""").replace(result, "Bearer [REDACTED]")
         result = Regex(
+            """(?<![0-9.])(?:10(?:\.\d{1,3}){3}|127(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2[0-9]|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?![0-9.])"""
+        ).replace(result, "[LOCAL_IP REDACTED]")
+        result = Regex("""(?i)(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+\.(?:local|lan)\b""")
+            .replace(result, "[LOCAL_HOST REDACTED]")
+        result = Regex("""(?i)(?<![0-9a-f])(?:fe80|fc[0-9a-f]{2}|fd[0-9a-f]{2}):[0-9a-f:%]+""")
+            .replace(result, "[LOCAL_IPV6 REDACTED]")
+        result = Regex(
             """(?i)(["']details["']\s*:\s*["'])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(["'])"""
         ).replace(result) { "${it.groupValues[1]}[SESSION ID REDACTED]${it.groupValues[3]}" }
         return result
