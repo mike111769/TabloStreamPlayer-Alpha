@@ -36,26 +36,29 @@ data class TabloRecording(
 )
 
 object TabloGuideDataParser {
+    private fun JSONObject.textOrEmpty(key: String): String =
+        optString(key).trim().takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }.orEmpty()
+
     fun airing(path: String, json: JSONObject): ProgramAiring? {
         return try {
         val details = json.optJSONObject("airing_details") ?: json
         val start = parseInstant(details.optString("datetime")) ?: return null
-        val channelPath = details.optString("channel_path")
+        val channelPath = details.textOrEmpty("channel_path")
         val channelId = channelPath.substringAfterLast('/').takeIf(String::isNotBlank)
             ?: return null
         val episode = json.optJSONObject("episode")
-        val title = details.optString("show_title").ifBlank {
-            json.optJSONObject("program")?.optString("title").orEmpty().ifBlank {
-                json.optJSONObject("movie")?.optString("title").orEmpty().ifBlank {
-                    json.optJSONObject("sport")?.optString("title").orEmpty().ifBlank {
-                        episode?.optString("title").orEmpty()
+        val title = details.textOrEmpty("show_title").ifBlank {
+            json.optJSONObject("program")?.textOrEmpty("title").orEmpty().ifBlank {
+                json.optJSONObject("movie")?.textOrEmpty("title").orEmpty().ifBlank {
+                    json.optJSONObject("sport")?.textOrEmpty("title").orEmpty().ifBlank {
+                        episode?.textOrEmpty("title").orEmpty()
                     }
                 }
             }
         }
         if (title.isBlank()) return null
         val subtype = listOfNotNull(
-            episode?.optString("title")?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+            episode?.textOrEmpty("title")?.takeIf(String::isNotBlank),
             episode?.let { e ->
                 val season = e.optInt("season_number", -1)
                 val number = e.optInt("number", -1)
@@ -70,9 +73,9 @@ object TabloGuideDataParser {
             durationMs = details.optLong("duration", 0L).coerceAtLeast(0L) * 1000L,
             title = title,
             subtitle = subtype,
-            description = episode?.optString("description")
-                ?.takeIf(String::isNotBlank)
-                ?: json.optJSONObject("program")?.optString("description").orEmpty()
+            description = episode?.textOrEmpty("description").orEmpty().ifBlank {
+                json.optJSONObject("program")?.textOrEmpty("description").orEmpty()
+            }
         )
     } catch (_: Exception) {
         null
@@ -86,12 +89,12 @@ object TabloGuideDataParser {
         val movie = json.optJSONObject("movie")
         val sport = json.optJSONObject("sport")
         val program = json.optJSONObject("program")
-        val title = details.optString("show_title").ifBlank {
-            episode?.optString("series_title").orEmpty().ifBlank {
-                movie?.optString("title").orEmpty().ifBlank {
-                    sport?.optString("title").orEmpty().ifBlank {
-                        program?.optString("title").orEmpty().ifBlank {
-                            episode?.optString("title").orEmpty()
+        val title = details.textOrEmpty("show_title").ifBlank {
+            episode?.textOrEmpty("series_title").orEmpty().ifBlank {
+                movie?.textOrEmpty("title").orEmpty().ifBlank {
+                    sport?.textOrEmpty("title").orEmpty().ifBlank {
+                        program?.textOrEmpty("title").orEmpty().ifBlank {
+                            episode?.textOrEmpty("title").orEmpty()
                         }
                     }
                 }
@@ -105,7 +108,7 @@ object TabloGuideDataParser {
         val episodeInfo = listOfNotNull(
             episode?.optInt("season_number", -1)?.takeIf { it >= 0 }?.let { "Season $it" },
             episode?.optInt("number", -1)?.takeIf { it >= 0 }?.let { "Episode $it" },
-            episode?.optString("title")?.takeIf(String::isNotBlank)
+            episode?.textOrEmpty("title")?.takeIf(String::isNotBlank)
         ).joinToString(" · ")
         val sub = episodeInfo.ifBlank {
             movie?.optInt("release_year", -1)?.takeIf { it > 0 }?.toString().orEmpty()
@@ -114,13 +117,13 @@ object TabloGuideDataParser {
             path = path,
             title = title,
             subtitle = sub,
-            description = episode?.optString("description")
-                ?.takeIf(String::isNotBlank)
-                ?: movie?.optString("plot").orEmpty(),
+            description = episode?.textOrEmpty("description").orEmpty().ifBlank {
+                movie?.textOrEmpty("plot").orEmpty()
+            },
             recordedAtMs = dateMs,
             durationMs = video?.optLong("duration", 0L)?.takeIf { it > 0L }?.times(1000L)
                 ?: details.optLong("duration", 0L).coerceAtLeast(0L) * 1000L,
-            channelName = channel?.optString("call_sign").orEmpty(),
+            channelName = channel?.textOrEmpty("call_sign").orEmpty(),
             episodeInfo = episodeInfo,
             ready = video?.optString("state").orEmpty() == "finished"
         )
