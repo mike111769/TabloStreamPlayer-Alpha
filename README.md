@@ -2,54 +2,57 @@
 
 An experimental Android TV player for live Tablo television streams.
 
-> **Alpha software:** This is an early development release. Playback behavior and device compatibility are still being tested.
+> **Alpha software:** Playback behavior, offline-guide behavior, and device compatibility are still being tested.
 
 ## Download
 
-**[Download TabloStream Player Alpha v0.1.0-alpha.1 (APK)](https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.1/tablo-stream-player-alpha-debug.apk)**
+**[Download the published Alpha v0.1.0-alpha.1 APK](https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.1/tablo-stream-player-alpha-debug.apk)**
 
 - Package: `com.tablostream.player.alpha.mediadev`
 - Version: `0.1.0-alpha.1`
-- APK size: approximately 74.8 MiB
-- SHA-256: `4682ea7bac1a5b2e4b2caeb499e3e7c9b12541d7bf5892a1977c3d0237ba2bcc`
+- Initial target: 32-bit ARMv7 (`armeabi-v7a`)
+
+The published APK is the earlier release. The current offline-first guide and diagnostic redesign is under development on the `offline-first-guide-diagnostics` branch and is not represented by that older release APK.
 
 ## Compatibility
 
-The initial Alpha build targets **32-bit ARMv7** (`armeabi-v7a`). It has been built and initially exercised on an ONN 4K Streaming Box running Android 14 with an Amlogic S4 processor.
+The Alpha targets **32-bit ARMv7** (`armeabi-v7a`). It has been initially exercised on an ONN 4K Streaming Box running Android 14 with an Amlogic S4 processor. This is not a universal multi-architecture build.
 
-Other ARMv7 devices may work, but have not yet been verified. This is not a universal multi-architecture build. Additional ABIs are planned only after native dependency compatibility is checked.
-
-## Current focus
+## Current development
 
 - Live Tablo stream playback using Android Media3.
-- Guide data and local caching.
-- Playback stability, including first-tune startup behavior.
-- Validation on Android TV hardware.
+- A couch-readable, remote-first program guide based on TabloView TV's guide density and channel-logo sizing, without its left navigation rail.
+- A complete local Tablo channel and program-listing snapshot, with atomic replacement only after every requested guide record is successfully retrieved and parsed.
+- Persistent channel-logo caching and recording-library metadata caching.
+- Offline display of the last saved guide when internet access is unavailable. The Tablo itself must still be reachable on the local network to refresh the guide or start/continue live streams.
+- Structured, persistent Media3, playback-stall, app-lifecycle, network, and Tablo-API diagnostics.
 
-## Known limitations
+See [the offline-first guide and diagnostic design](diagnostics/OFFLINE-FIRST-GUIDE-AND-DIAGNOSTICS.md) for cache scope, offline boundaries, and event coverage.
 
-- This is a development preview, not a stable release.
-- First-tune startup can occasionally be choppy; investigation is ongoing.
-- Channel up/down remote-key behavior and some playback controls remain under development.
-- Hardware decoder behavior varies by device.
+## Build locally
 
-## Installation
+Requirements: JDK 17, Android SDK 35, Android NDK, and CMake 3.22.1.
 
-1. Download the APK from the link above.
-2. Transfer it to your Android TV device or open the download on the device.
-3. Allow installation from the source you used, if Android asks.
-4. Install the APK. Because this is an Alpha build, keep expectations and backups appropriate for test software.
+Set the local SDK path in `local.properties` (do not commit that file), then run:
 
-## Current working source snapshot
+```bash
+./gradlew assembleDebug
+```
 
-This standalone repository contains the complete tracked source tree and Git history imported from the original repository's [`alpha-media3` branch](https://github.com/mike111769/TabloStreamPlayer/tree/alpha-media3), whose source tip is [`b4c9422`](https://github.com/mike111769/TabloStreamPlayer/commit/b4c942221614da645ad17ea061c1a653a71772a8). The original repository remains unchanged; this repository's `main` branch is the standalone Alpha home.
+The debug APK is written to:
 
-## Project status
+```
+app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
+```
 
-The Alpha is maintained separately from the main TabloStream Player project so its experimental development and releases are easy to find. The original repository remains unchanged.
+A GitHub Actions build is configured for the `offline-first-guide-diagnostics` branch. It publishes the debug APK as a workflow artifact; it does not create or replace a release.
 
-For the existing project and earlier development history, see [TabloStreamPlayer](https://github.com/mike111769/TabloStreamPlayer).
+## Project history
+
+This standalone repository contains the tracked source tree and Git history imported from the original repository's [`alpha-media3` branch](https://github.com/mike111769/TabloStreamPlayer/tree/alpha-media3), whose original source tip is [`b4c9422`](https://github.com/mike111769/TabloStreamPlayer/commit/b4c942221614da645ad17ea061c1a653a71772a8). The original repository remains unchanged.
+
+For the earlier project and development history, see [TabloStreamPlayer](https://github.com/mike111769/TabloStreamPlayer).
 
 ---
 
-Feedback and reproducible diagnostics are welcome. Please avoid posting personal network details, tokens, or other secrets in public issues.
+Feedback and reproducible diagnostics are welcome. Please do not post personal network details, tokens, passwords, or other secrets in public issues.
