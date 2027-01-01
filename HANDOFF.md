@@ -15,6 +15,17 @@
 - Local checkout: `~/Git/TabloStreamPlayer-Alpha-Local`
 - ONN: Android 14 / API 34, Amlogic S4, 32-bit ARMv7, ADB `192.168.0.137:5555`.
 
+
+## January 1 local/GitHub synchronization verified
+
+The user ran the two-repository synchronization check after the Alpha 2 documentation/release work. Both local checkouts were clean before syncing and fast-forwarded successfully; both now exactly match their GitHub branch tips.
+
+- Alpha source local checkout `~/Git/TabloStreamPlayer-Alpha-Local`: branch `offline-first-guide-diagnostics`, HEAD `f71cf7025083b7e0a89f307736a79f52037cf3e2`; matches `origin/offline-first-guide-diagnostics`; working tree clean, 0 ahead / 0 behind.
+- Parent release local checkout `~/Git/TabloStreamPlayer-GitSync`: branch `main`, HEAD `a74c5ce2586b5307021dcdc6c2a2300876d5f0ae`; matches `origin/main`; working tree clean, 0 ahead / 0 behind.
+- Alpha fast-forward included the final HANDOFF, ONN testing guide, README, Alpha 2 release notes, and version metadata updates.
+- Parent fast-forward included `.github/workflows/publish-alpha-release.yml`.
+- No branch divergence or local modifications were found. No build, APK installation, uninstall, or app-data clearing was performed during this sync check. The ONN installation and app data were left untouched.
+
 ## January 1 ONN test: live recording workflow passed
 
 The user tested the replacement ExoPlayer gear-menu Player Options on the ONN and confirmed this complete sequence:
