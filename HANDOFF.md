@@ -425,8 +425,8 @@ Four channel traces and the separate debug log are safely committed and pushed i
 ## Version and publication
 
 - Version advanced from `0.1.0-alpha.1` / versionCode `2` to `0.1.0-alpha.2` / versionCode `3`. Continue incrementing versionCode for every installable build; the next Alpha prerelease identifier is `0.1.0-alpha.3`.
-- The release workflow is intentionally gated: only a push whose commit message contains `[publish-alpha]` creates a prerelease. Ordinary development pushes continue to upload a workflow artifact without publishing a release.
-- The release target is this standalone repository, `mike111769/TabloStreamPlayer-Alpha`, so the published asset corresponds to the tested Alpha source branch. The original `mike111769/TabloStreamPlayer` repository remains the historical parent project.
+- The Alpha repository's Android workflow only creates build artifacts. The official prerelease is published in `mike111769/TabloStreamPlayer` by `.github/workflows/publish-alpha-release.yml`, which checks out a pinned Alpha source commit and attaches the resulting APK to the parent repository's release.
+- The release target is `mike111769/TabloStreamPlayer`, continuing the existing `v0.1.0-alpha.1` asset/release history. The source remains maintained in `mike111769/TabloStreamPlayer-Alpha`.
 - Release notes are in `RELEASE-NOTES-v0.1.0-alpha.2.md`.
 
 ## User-confirmed ONN recording test

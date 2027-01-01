@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-debug-${{ github.ref }}
@@ -52,29 +52,3 @@ jobs:
           path: app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
           if-no-files-found: error
           retention-days: 30
-
-      - name: Read Alpha release version
-        id: alpha-version
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-alpha]')
-        shell: bash
-        run: |
-          VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"/\1/p' app/build.gradle.kts | head -n 1)"
-          if [ -z "$VERSION_NAME" ]; then
-            echo "Could not read versionName from app/build.gradle.kts"
-            exit 1
-          fi
-          echo "version=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Publish Alpha GitHub prerelease and APK asset
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-alpha]')
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.alpha-version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: TabloStream Player Alpha ${{ steps.alpha-version.outputs.version }}
-          body_path: RELEASE-NOTES-v0.1.0-alpha.2.md
-          draft: false
-          prerelease: true
-          files: app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
-          fail_on_unmatched_files: true
