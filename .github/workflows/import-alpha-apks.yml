@@ -1,0 +1,49 @@
+name: Import Alpha APKs
+
+on:
+  push:
+    paths:
+      - ".github/workflows/import-alpha-apks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Alpha repository
+        uses: actions/checkout@v4
+
+      - name: Download the two published Alpha APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          curl --fail --location --retry 3 \
+            "https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.1/tablo-stream-player-alpha-debug.apk" \
+            --output assets/tablo-stream-player-alpha.1.apk
+          curl --fail --location --retry 3 \
+            "https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.2/tablo-stream-player-alpha-debug.apk" \
+            --output assets/tablo-stream-player-alpha.2.apk
+
+          echo "Verifying published release asset checksums..."
+          echo "4682ea7bac1a5b2e4b2caeb499e3e7c9b12541d7bf5892a1977c3d0237ba2bcc  assets/tablo-stream-player-alpha.1.apk" | sha256sum --check
+          echo "152ffe8a03801b9103ea938c09eec869bbb653db50811b839786d72583569b6d  assets/tablo-stream-player-alpha.2.apk" | sha256sum --check
+          file assets/*.apk
+          ls -lh assets/*.apk
+
+      - name: Commit APK assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
+          if git diff --cached --quiet; then
+            echo "APK assets already match the published downloads."
+            exit 0
+          fi
+          git commit -m "Add the two published Alpha APKs under assets"
+          git push
