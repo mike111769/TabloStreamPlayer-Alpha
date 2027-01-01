@@ -1,4 +1,4 @@
-name: Publish Alpha APK Release
+name: Publish Original Alpha Releases
 
 on:
   push:
@@ -15,26 +15,82 @@ jobs:
       - name: Check out Alpha repository
         uses: actions/checkout@v4
 
-      - name: Verify the two archived APKs
+      - name: Verify archived APKs
         shell: bash
         run: |
           test -s assets/tablo-stream-player-alpha.1.apk
           test -s assets/tablo-stream-player-alpha.2.apk
-          echo "APK files present:"
-          ls -lh assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
-          sha256sum assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
+          echo "Verifying original APK checksums..."
+          echo "4682ea7bac1a5b2e4b2caeb499e3e7c9b12541d7bf5892a1977c3d0237ba2bcc  assets/tablo-stream-player-alpha.1.apk" | sha256sum --check
+          echo "152ffe8a03801b9103ea938c09eec869bbb653db50811b839786d72583569b6d  assets/tablo-stream-player-alpha.2.apk" | sha256sum --check
 
-      - name: Publish GitHub Release with downloadable APK assets
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: alpha-apk-archive
-          name: Alpha APK Archive
-          target_commitish: main
-          generate_release_notes: true
-          body: |
-            Archived Alpha APK builds imported unchanged from the original TabloStreamPlayer repository.
+      - name: Replace combined archive with the two original versioned releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
 
-            These are existing published builds, not new builds.
-          files: |
-            assets/tablo-stream-player-alpha.1.apk
-            assets/tablo-stream-player-alpha.2.apk
+          # Remove the temporary combined release; the APKs remain in the repository.
+          gh release delete alpha-apk-archive --yes --cleanup-tag || true
+
+          cat > /tmp/alpha1-notes.md <<'NOTES'
+          ## Alpha Preview
+
+          Early public preview of the Media3-based TabloStream Player.
+
+          ### Included
+          - Grid-based program guide using locally retrieved Tablo guide data.
+          - Persistent local guide cache.
+          - Tablo recording-library browsing and recording playback.
+          - Media3-based live TV playback.
+          - Remote-control navigation.
+
+          ### Known limitations
+          - Live channel changing with remote CH+/CH- buttons still needs work.
+          - Some channels occasionally have a choppy first playback session.
+          - Recording fast-forward and rewind have not yet been verified.
+          - Some development/debug display elements remain.
+
+          This is a preview build, not a final production release.
+          NOTES
+
+          cat > /tmp/alpha2-notes.md <<'NOTES'
+          This is an experimental Android TV prerelease for the 32-bit ARMv7 ONN test target.
+
+          ### Highlights
+          - Offline-first local Tablo guide with persistent guide and channel-logo caching.
+          - Remote-first program guide navigation and guide-position restoration.
+          - Tablo recording-library browsing and recorded-program playback.
+          - ExoPlayer gear-menu Player Options with current-airing Record / Stop Recording.
+          - Playback Speed and Audio Track remain available in the same Player Options panel.
+          - Persistent playback, network, lifecycle, and Tablo API diagnostics.
+
+          ### ONN validation
+          - Recognized an airing that was already recording.
+          - Stopped that airing without leaving live playback.
+          - Finalized recording became playable.
+          - A second recording could be started, stopped, finalized, and played back.
+
+          ### Known limitations
+          - Debug APK for the ARMv7 target, package `com.tablostream.player.alpha.mediadev`.
+          - Record / Stop Recording is opened from the ExoPlayer gear button.
+          - Recording deletion and export controls are future work.
+          - The Tablo integration uses reverse-engineered local API routes and remains subject to device/API behavior.
+
+          This remains an alpha preview, not a production release.
+          NOTES
+
+          gh release create v0.1.0-alpha.1 \
+            assets/tablo-stream-player-alpha.1.apk \
+            --target main \
+            --title "TabloStream Player Alpha 0.1.0-alpha.1" \
+            --notes-file /tmp/alpha1-notes.md \
+            --prerelease
+
+          gh release create v0.1.0-alpha.2 \
+            assets/tablo-stream-player-alpha.2.apk \
+            --target main \
+            --title "TabloStream Player Alpha 0.1.0-alpha.2" \
+            --notes-file /tmp/alpha2-notes.md \
+            --prerelease
