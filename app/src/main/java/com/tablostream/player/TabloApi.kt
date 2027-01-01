@@ -166,7 +166,7 @@ class TabloApi(private val context: Context) {
 
     fun fetchOtaChannels(): List<OtaChannel> {
         DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_START")
-        val paths = localRequest("GET", "/guide/channels") as? JSONArray
+        val paths = localRequest("GET", "/guide/channels?lh") as? JSONArray
             ?: throw ApiException(0, "The Tablo did not return its local guide channels.")
         val pathList = jsonPaths(paths).distinct()
         if (pathList.isEmpty()) throw ApiException(0, "The Tablo returned an empty channel path list.")
@@ -505,14 +505,26 @@ class TabloApi(private val context: Context) {
 
     fun probeLocalTablo() {
         val startedAt = System.nanoTime()
+        val s = requireSession()
         try {
-            val s = requireSession()
             requestText("GET", "${s.localUrl.trimEnd('/')}/ping", null, emptyMap())
-            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-            DiagnosticLogger.log("NETWORK", "TABLO_LOCAL_PROBE_OK", "durationMs=$elapsedMs")
+            val pingElapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            DiagnosticLogger.log("NETWORK", "TABLO_LOCAL_PING_OK", "durationMs=$pingElapsedMs")
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-            DiagnosticLogger.warn("NETWORK", "TABLO_LOCAL_PROBE_FAILED", "durationMs=$elapsedMs", e)
+            DiagnosticLogger.warn("NETWORK", "TABLO_LOCAL_PING_FAILED", "durationMs=$elapsedMs", e)
+            throw e
+        }
+
+        val authStartedAt = System.nanoTime()
+        try {
+            localRequest("GET", "/server/info")
+            val elapsedMs = (System.nanoTime() - authStartedAt) / 1_000_000L
+            DiagnosticLogger.log("NETWORK", "TABLO_LOCAL_AUTH_OK", "durationMs=$elapsedMs")
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - authStartedAt) / 1_000_000L
+            DiagnosticLogger.warn("NETWORK", "TABLO_LOCAL_AUTH_FAILED",
+                "durationMs=$elapsedMs localPingSucceeded=true", e)
             throw e
         }
     }
