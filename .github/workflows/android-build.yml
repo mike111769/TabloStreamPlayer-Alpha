@@ -69,3 +69,39 @@ jobs:
           files: app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
           fail_on_unmatched_files: true
           prerelease: true
+  publish-selected-history:
+    name: Publish selected milestone APKs
+    runs-on: ubuntu-latest
+    needs: assemble-debug
+    steps:
+      - name: Download and publish major historical builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -e
+          publish_build() {
+            local run_id="$1"
+            local tag="$2"
+            local title="$3"
+            local notes="$4"
+            local dir
+            dir="$(mktemp -d)"
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Release $tag already exists; leaving it unchanged."
+              return 0
+            fi
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name tablo-stream-player-alpha-debug --dir "$dir"
+            local apk
+            apk="$(find "$dir" -type f -name '*.apk' -print -quit)"
+            if [ -z "$apk" ]; then
+              echo "No APK found in artifact for run $run_id" >&2
+              return 1
+            fi
+            gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes "$notes" --prerelease
+            rm -rf "$dir"
+          }
+          publish_build 53196074719 alpha-build-52 "Alpha Build 52 — Offline Guide Cache" "Milestone: restore the locally cached guide asynchronously and show a quiet background-update status.\n\nSource workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/53196074719"
+          publish_build 53198947364 alpha-build-54 "Alpha Build 54 — Recording Schedules and Guide Position" "Milestone: add Tablo recording schedules and preserve the guide position.\n\nSource workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/53198947364"
+          publish_build 53201999371 alpha-build-60 "Alpha Build 60 — Record from Player Controls" "Milestone: put the live Record action directly in player controls.\n\nSource workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/53201999371"
+          publish_build 53204056498 alpha-build-62 "Alpha Build 62 — Live Recording Options Panel" "Milestone: replace the ExoPlayer settings popup with the live recording options panel.\n\nSource workflow run: https://github.com/$GITHUB_REPOSITORY/actions/runs/53204056498"
