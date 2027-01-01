@@ -400,8 +400,19 @@ internal class EpgGuideView(context: Context) : View(context) {
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                // LEFT opens the menu at any guide time; no need to page back to cache start.
-                onOpenSidebar?.invoke()
+                // The sidebar is anchored to the top of the current clock hour.
+                // While browsing future time, LEFT continues moving backward in
+                // 30-minute increments until that boundary is reached.
+                val currentHourStart = floor(
+                    System.currentTimeMillis().toDouble() / HOUR_MS
+                ).toLong() * HOUR_MS
+                if (selectedTimeMs <= currentHourStart) {
+                    onOpenSidebar?.invoke()
+                } else {
+                    selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS)
+                    notifySelectedProgram()
+                    invalidate()
+                }
                 return true
             }
             KeyEvent.KEYCODE_PAGE_DOWN -> { moveTime(1); return true }
