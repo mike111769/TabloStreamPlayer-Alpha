@@ -257,9 +257,16 @@ class MainActivity : Activity() {
                     DiagnosticLogger.log("GUIDE", "CHANNEL_PAGE_MOVE", "direction=down")
                     return true
                 }
-                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                android.view.KeyEvent.KEYCODE_MENU,
+                android.view.KeyEvent.KEYCODE_SETTINGS -> {
                     openSidebar()
                     return true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (event.isLongPress) {
+                        openSidebar()
+                        return true
+                    }
                 }
             }
         }

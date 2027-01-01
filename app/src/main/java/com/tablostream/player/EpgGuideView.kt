@@ -36,6 +36,7 @@ internal class EpgGuideView(context: Context) : View(context) {
     private var headerHeight = dp(52f)
     private var pixelsPerHour = dp(300f)
     private var lastNotifiedProgramPath: String? = null
+    private var lastNotifiedChannelId: String? = null
 
     private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff101820.toInt() }
     private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff1b2b37.toInt() }
@@ -110,8 +111,9 @@ internal class EpgGuideView(context: Context) : View(context) {
 
         firstVisibleRow = firstVisibleRow.coerceIn(0, max(0, channels.size - visibleRows()))
         selectedRow = selectedRow.coerceIn(0, max(0, channels.lastIndex))
-        if (channels.isNotEmpty()) selectedTimeMs = selectedTimeMs.coerceAtLeast(0L)
+        if (channels.isNotEmpty()) selectedTimeMs = clampToCachedSchedule(selectedTimeMs)
         lastNotifiedProgramPath = null
+        lastNotifiedChannelId = null
         imageCache.prefetch(channels.map(OtaChannel::logoUrl)) { postInvalidate() }
         notifySelectedProgram()
         invalidate()
@@ -129,7 +131,14 @@ internal class EpgGuideView(context: Context) : View(context) {
     /** Move the visible six-hour window without discarding the complete in-memory schedule. */
     fun moveTime(direction: Int) {
         if (direction == 0) return
-        selectedTimeMs += direction * PAGE_HOURS * HOUR_MS
+        selectedTimeMs = clampToCachedSchedule(selectedTimeMs + direction * PAGE_HOURS * HOUR_MS)
+        notifySelectedProgram()
+        invalidate()
+    }
+
+    fun moveDay(direction: Int) {
+        if (direction == 0) return
+        selectedTimeMs = clampToCachedSchedule(selectedTimeMs + direction * DAY_MS)
         notifySelectedProgram()
         invalidate()
     }
@@ -324,10 +333,18 @@ internal class EpgGuideView(context: Context) : View(context) {
     private fun airingAt(channelId: String, timeMs: Long): ProgramAiring? =
         airingsByChannel[channelId].orEmpty().firstOrNull { timeMs >= it.startMs && timeMs < it.endMs }
 
+    private fun clampToCachedSchedule(candidate: Long): Long {
+        if (airings.isEmpty()) return candidate.coerceAtLeast(0L)
+        val first = airings.first().startMs
+        val last = airings.maxOf(ProgramAiring::endMs).coerceAtLeast(first)
+        return candidate.coerceIn(first, last.coerceAtLeast(first + 1L) - 1L)
+    }
+
     private fun notifySelectedProgram() {
         val channel = selectedChannel() ?: return
         val airing = airingAt(channel.identifier, selectedTimeMs)
-        if (airing?.path == lastNotifiedProgramPath) return
+        if (channel.identifier == lastNotifiedChannelId && airing?.path == lastNotifiedProgramPath) return
+        lastNotifiedChannelId = channel.identifier
         lastNotifiedProgramPath = airing?.path
         onSelectedProgramChanged?.invoke(channel, airing)
     }
@@ -336,10 +353,12 @@ internal class EpgGuideView(context: Context) : View(context) {
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(-1); return true }
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs += HALF_HOUR_MS; notifySelectedProgram(); invalidate(); return true }
-            KeyEvent.KEYCODE_DPAD_LEFT -> { selectedTimeMs -= HALF_HOUR_MS; notifySelectedProgram(); invalidate(); return true }
-            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveTime(1); return true }
-            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_MEDIA_REWIND -> { moveTime(-1); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
+            KeyEvent.KEYCODE_PAGE_DOWN -> { moveTime(1); return true }
+            KeyEvent.KEYCODE_PAGE_UP -> { moveTime(-1); return true }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveDay(1); return true }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { moveDay(-1); return true }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 selectedChannel()?.let { onSelectedChannel?.invoke(it) }
                 return true
@@ -368,6 +387,7 @@ internal class EpgGuideView(context: Context) : View(context) {
         private const val HOUR_MS = 60L * 60L * 1000L
         private const val HALF_HOUR_MS = 30L * 60L * 1000L
         private const val PAGE_HOURS = 6L
+        private const val DAY_MS = 24L * HOUR_MS
         private const val ROW_HEIGHT_FRACTION = 0.062f
         private const val CHANNEL_COLUMN_FRACTION = 0.12f
         private const val CHANNEL_NUMBER_FRACTION = 0.042f
