@@ -11,6 +11,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal fun normalizeGuideText(value: String?): String =
+    value?.trim()?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }.orEmpty()
 data class ProgramAiring(
     val path: String,
     val channelId: String,
@@ -36,8 +38,7 @@ data class TabloRecording(
 )
 
 object TabloGuideDataParser {
-    private fun JSONObject.textOrEmpty(key: String): String =
-        optString(key).trim().takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }.orEmpty()
+    private fun JSONObject.textOrEmpty(key: String): String = normalizeGuideText(optString(key))
 
     fun airing(path: String, json: JSONObject): ProgramAiring? {
         return try {
@@ -178,7 +179,7 @@ class GuideScheduleCache(context: Context) {
             val channel = item.optString("channelId")
             val start = item.optLong("startMs", 0L)
             val duration = item.optLong("durationMs", 0L)
-            val title = item.optString("title")
+            val title = normalizeGuideText(item.optString("title"))
             if (path.isBlank() || channel.isBlank() || start <= 0L || duration <= 0L || title.isBlank()) continue
             entries += ProgramAiring(
                 path,
@@ -186,8 +187,8 @@ class GuideScheduleCache(context: Context) {
                 start,
                 duration,
                 title,
-                item.optString("subtitle"),
-                item.optString("description")
+                normalizeGuideText(item.optString("subtitle")),
+                normalizeGuideText(item.optString("description"))
             )
         }
         savedAt to entries
