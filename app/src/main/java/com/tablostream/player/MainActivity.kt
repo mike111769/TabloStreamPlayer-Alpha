@@ -502,6 +502,7 @@ class MainActivity : Activity() {
             try {
                 val stream = api.startRecordingWatch(recording.path)
                 activeWatchToken = stream.token
+                activeWatchStartedElapsedMs = SystemClock.elapsedRealtime()
                 runOnUiThread {
                     DiagnosticLogger.log("PLAYBACK", "RECORDING_SELECTED", "recordingPathPresent=true")
                     showPlayer(recordingAsChannel(recording), stream.playlistUrl)
@@ -843,6 +844,7 @@ class MainActivity : Activity() {
                 DiagnosticLogger.log("WATCH", "SESSION_CREATE_REQUEST", "channel=${channel.displayName}")
                 val stream = api.startWatch(channel)
                 activeWatchToken = stream.token
+                activeWatchStartedElapsedMs = SystemClock.elapsedRealtime()
                 playingChannel = channel
                 DiagnosticLogger.log(
                     "WATCH",
@@ -964,6 +966,10 @@ class MainActivity : Activity() {
         currentScreen = Screen.PLAYER
         val playbackSession = java.util.UUID.randomUUID().toString()
         activePlaybackSession = playbackSession
+        startLocalTabloProbeMonitor(playbackSession)
+        DiagnosticLogger.log("PLAYBACK", "PLAYBACK_SESSION_STARTED",
+            "playbackSession=$playbackSession channelId=${channel.identifier} " +
+                "watchSessionAgeMs=${watchSessionAgeMs()}")
         media3Monitor?.let(media3Handler::removeCallbacks)
         media3Monitor = null
         playerView?.player = null
@@ -1049,7 +1055,11 @@ class MainActivity : Activity() {
                     Player.STATE_ENDED -> "ENDED"
                     else -> "UNKNOWN"
                 }
-                DiagnosticLogger.log("MEDIA3", "PLAYBACK_STATE", "playbackSession=$playbackSession channel=${channel.displayName} state=$stateName buffering=${playbackState == Player.STATE_BUFFERING}")
+                DiagnosticLogger.log("MEDIA3", "PLAYBACK_STATE",
+                    "playbackSession=$playbackSession channelId=${channel.identifier} state=$stateName " +
+                        "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
+                        "suppressionReason=${exo.playbackSuppressionReason} positionMs=${exo.currentPosition} " +
+                        "bufferedPositionMs=${exo.bufferedPosition}"),
                 header.text = when (playbackState) {
                     Player.STATE_BUFFERING -> "${channel.displayName}   •   BUFFERING"
                     Player.STATE_READY -> "${channel.displayName}   •   MEDIA3 LIVE"
@@ -1059,7 +1069,40 @@ class MainActivity : Activity() {
             }
 
             override fun onIsLoadingChanged(isLoading: Boolean) {
-                DiagnosticLogger.log("MEDIA3", "LOADING_STATE", "channel=${channel.displayName} isLoading=${isLoading}")
+                DiagnosticLogger.log("MEDIA3", "LOADING_STATE",
+                    "playbackSession=$playbackSession channelId=${channel.identifier} isLoading=$isLoading " +
+                        "positionMs=${exo.currentPosition} bufferedPositionMs=${exo.bufferedPosition}")
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                DiagnosticLogger.warn("MEDIA3", "PLAYBACK_SUPPRESSION_CHANGED",
+                    "playbackSession=$playbackSession reason=$playbackSuppressionReason isPlaying=${exo.isPlaying}")
+            }
+
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                DiagnosticLogger.log("MEDIA3", "TIMELINE_CHANGED",
+                    "playbackSession=$playbackSession reason=$reason windows=${timeline.windowCount} periods=${timeline.periodCount}")
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                DiagnosticLogger.log("MEDIA3", "MEDIA_ITEM_TRANSITION",
+                    "playbackSession=$playbackSession reason=$reason itemPresent=${mediaItem != null}")
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                DiagnosticLogger.log("MEDIA3", "POSITION_DISCONTINUITY",
+                    "playbackSession=$playbackSession reason=$reason oldPositionMs=${oldPosition.positionMs} " +
+                        "newPositionMs=${newPosition.positionMs}")
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                DiagnosticLogger.log("MEDIA3", "PLAYER_EVENT_BATCH",
+                    "playbackSession=$playbackSession eventCount=${events.size()} " +
+                        "state=${player.playbackState} isPlaying=${player.isPlaying} positionMs=${player.currentPosition}")
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1084,8 +1127,16 @@ class MainActivity : Activity() {
                                 "VIDEO_FORMAT",
                                 "playbackSession=$playbackSession mime=${format.sampleMimeType} " +
                                     "width=${format.width} height=${format.height} frameRate=${format.frameRate} " +
-                                    "mpeg2SequenceHeaderRate=${if (format.frameRate > 0f) format.frameRate else "unavailable_in_Format"} " +
-                                    "interlace=not_exposed_by_Media3_Format parserFrameDurationUs=not_exposed_by_public_listener selected=${group.isSelected}"
+                                    "bitrate=${format.bitrate} codecs=${format.codecs.orEmpty()} " +
+                                    "selected=${group.isSelected}"
+                            )
+                        } else if (format.sampleMimeType?.startsWith("audio/") == true) {
+                            DiagnosticLogger.log(
+                                "MEDIA3",
+                                "AUDIO_FORMAT",
+                                "playbackSession=$playbackSession mime=${format.sampleMimeType} " +
+                                    "sampleRate=${format.sampleRate} channelCount=${format.channelCount} " +
+                                    "bitrate=${format.bitrate} codecs=${format.codecs.orEmpty()} selected=${group.isSelected}"
                             )
                         }
                     }
@@ -1122,7 +1173,96 @@ class MainActivity : Activity() {
             }
         })
 
+        var audioUnderrunCount = 0L
+        var videoFrameOffsetTotalUs = 0L
+        var videoFrameOffsetSamples = 0L
         exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioEnabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.decoder.DecoderCounters
+            ) {
+                DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_ENABLED",
+                    "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount}")
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.decoder.DecoderCounters
+            ) {
+                DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_DISABLED",
+                    "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount} " +
+                        "skipped=${decoderCounters.skippedOutputBufferCount}")
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_DECODER_INITIALIZED",
+                    "playbackSession=$playbackSession decoder=$decoderName initializedElapsedMs=$initializedTimestampMs " +
+                        "initializationDurationMs=$initializationDurationMs")
+            }
+
+            override fun onAudioDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+                DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_DECODER_RELEASED",
+                    "playbackSession=$playbackSession decoder=$decoderName")
+            }
+
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                audioUnderrunCount++
+                DiagnosticLogger.warn("MEDIA3_AUDIO", "AUDIO_UNDERRUN",
+                    "playbackSession=$playbackSession count=$audioUnderrunCount bufferBytes=$bufferSize " +
+                        "bufferMs=$bufferSizeMs elapsedSinceLastFeedMs=$elapsedSinceLastFeedMs " +
+                        "positionMs=${exo.currentPosition}")
+            }
+
+            override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+                DiagnosticLogger.error("MEDIA3_AUDIO", "AUDIO_CODEC_ERROR playbackSession=$playbackSession", audioCodecError)
+            }
+
+            override fun onVideoEnabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.decoder.DecoderCounters
+            ) {
+                DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_ENABLED",
+                    "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount}")
+            }
+
+            override fun onVideoDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.decoder.DecoderCounters
+            ) {
+                DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_DISABLED",
+                    "playbackSession=$playbackSession rendered=${decoderCounters.renderedOutputBufferCount} " +
+                        "dropped=${decoderCounters.droppedBufferCount} skipped=${decoderCounters.skippedOutputBufferCount}")
+            }
+
+            override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
+                DiagnosticLogger.error("MEDIA3", "VIDEO_CODEC_ERROR playbackSession=$playbackSession", videoCodecError)
+            }
+
+            override fun onVideoFrameProcessingOffset(
+                eventTime: AnalyticsListener.EventTime,
+                totalProcessingOffsetUs: Long,
+                frameCount: Int
+            ) {
+                videoFrameOffsetTotalUs += totalProcessingOffsetUs
+                videoFrameOffsetSamples += frameCount.toLong()
+                if (frameCount > 0) {
+                    DiagnosticLogger.log("MEDIA3", "VIDEO_FRAME_PROCESSING",
+                        "playbackSession=$playbackSession frameCount=$frameCount " +
+                            "averageOffsetUs=${totalProcessingOffsetUs / frameCount} " +
+                            "cumulativeAverageOffsetUs=${videoFrameOffsetTotalUs / videoFrameOffsetSamples.coerceAtLeast(1L)}")
+                }
+            }
+
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
                 format: androidx.media3.common.Format,
