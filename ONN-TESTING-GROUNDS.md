@@ -16,6 +16,18 @@ The Alpha repository is now the controlled source/build/device-test line for the
 - Next planned version: `0.1.0-alpha.3`, versionCode `4`
 - Alpha 2 source SHA used for the release build: `70383386c4c328bf82a8d0f94de8ce7fb1ae1610`
 
+
+## January 1, 2027 — repository synchronization completed
+
+The user ran the two-repository sync check and confirmed both local worktrees are synchronized with GitHub:
+
+| Repository | Local branch | Verified HEAD | Result |
+|---|---|---|---|
+| `TabloStreamPlayer-Alpha-Local` | `offline-first-guide-diagnostics` | `f71cf7025083b7e0a89f307736a79f52037cf3e2` | Fast-forward successful; clean; 0 ahead / 0 behind |
+| `TabloStreamPlayer-GitSync` | `main` | `a74c5ce2586b5307021dcdc6c2a2300876d5f0ae` | Fast-forward successful; clean; 0 ahead / 0 behind |
+
+The Alpha checkout received the final documentation, README, release notes, and version metadata updates. The parent checkout received the Alpha release-publishing workflow. No divergence or local modifications were found. This was a Git synchronization only: no build or ONN installation was performed, and app data was not touched.
+
 ## ONN device and app identity
 
 | Setting | Value |
