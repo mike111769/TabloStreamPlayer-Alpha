@@ -23,10 +23,14 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.media.MediaCodecList
 import android.media.MediaCodecInfo
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -39,6 +43,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : Activity() {
+    private data class PlayerAudioTrackChoice(
+        val group: Tracks.Group,
+        val trackIndex: Int,
+        val label: String
+    )
+
     private val worker = Executors.newSingleThreadExecutor()
     private val diagnosticsExecutor = Executors.newSingleThreadScheduledExecutor()
     private val guideRefreshGuard = GuideRefreshGuard()
@@ -519,62 +529,236 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun recordCurrentProgramFromPlayer() {
-        val channel = playingChannel
-        if (channel == null) {
-            Toast.makeText(
-                this,
-                "Recording is available while watching live TV.",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
+    private fun currentAiringFor(channel: OtaChannel): ProgramAiring? {
         val now = System.currentTimeMillis()
-        val airing = guideAirings.asSequence()
+        return guideAirings.asSequence()
             .filter {
                 it.channelId == channel.identifier &&
                     it.startMs <= now && it.endMs > now && it.path.isNotBlank()
             }
             .maxByOrNull { it.startMs }
+    }
 
-        if (airing == null) {
-            DiagnosticLogger.warn("RECORDINGS", "CURRENT_PROGRAM_NOT_FOUND",
-                "channelId=${channel.identifier} guideAirings=${guideAirings.size}")
-            Toast.makeText(
-                this,
-                "No current program listing was found for ${channel.displayName}. Refresh the guide and try again.",
-                Toast.LENGTH_LONG
-            ).show()
+    private fun showPlayerOptionsPanel(
+        exo: ExoPlayer,
+        playbackSession: String,
+        playbackChannel: OtaChannel
+    ) {
+        val liveChannel = playingChannel?.takeIf {
+            it.identifier == playbackChannel.identifier
+        }
+
+        if (liveChannel == null) {
+            showPlayerOptionsItems(exo, playbackSession, null, null, null)
             return
         }
 
-        scheduleCurrentProgram(airing, channel)
+        // The Tablo reports the recording path on the tuner, not a Boolean.
+        // Read it fresh each time the ExoPlayer settings control is opened.
+        worker.execute {
+            val recordingState = try {
+                val snapshot = api.getTunerSnapshot()
+                snapshot.slots.any { slot ->
+                    val sameChannel = slot.channelIdentifier == liveChannel.identifier ||
+                        slot.channelPath.endsWith("/${liveChannel.identifier}")
+                    sameChannel && (slot.recording || slot.recordingPath.isNotBlank())
+                }
+            } catch (e: Exception) {
+                DiagnosticLogger.warn(
+                    "RECORDINGS", "PLAYER_RECORDING_STATUS_FAILED",
+                    "channelId=${liveChannel.identifier}", e
+                )
+                null
+            }
+
+            runOnUiThread {
+                if (isFinishing || player !== exo || activePlaybackSession != playbackSession) return@runOnUiThread
+                showPlayerOptionsItems(
+                    exo,
+                    playbackSession,
+                    liveChannel,
+                    currentAiringFor(liveChannel),
+                    recordingState
+                )
+            }
+        }
     }
 
-    private fun scheduleCurrentProgram(airing: ProgramAiring, channel: OtaChannel) {
-        Toast.makeText(this, "Sending recording request to Tablo…", Toast.LENGTH_SHORT).show()
-        DiagnosticLogger.log("RECORDINGS", "CURRENT_PROGRAM_RECORD_REQUESTED",
-            "channelId=${channel.identifier} airingPathPresent=${airing.path.isNotBlank()}")
+    private fun showPlayerOptionsItems(
+        exo: ExoPlayer,
+        playbackSession: String,
+        liveChannel: OtaChannel?,
+        airing: ProgramAiring?,
+        recordingState: Boolean?
+    ) {
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (liveChannel != null) {
+            when {
+                airing == null -> {
+                    labels += "Record unavailable — current program not in guide"
+                    actions += {
+                        Toast.makeText(
+                            this,
+                            "Tablo needs the current program's guide listing to record this one airing.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                recordingState == null -> {
+                    labels += "Check recording status"
+                    actions += { showPlayerOptionsPanel(exo, playbackSession, liveChannel) }
+                }
+                recordingState -> {
+                    labels += "Stop Recording · ${airing.title}"
+                    actions += { setCurrentProgramRecording(airing, liveChannel, start = false) }
+                }
+                else -> {
+                    labels += "Record · ${airing.title}"
+                    actions += { setCurrentProgramRecording(airing, liveChannel, start = true) }
+                }
+            }
+        }
+
+        labels += "Playback Speed"
+        actions += { showPlayerPlaybackSpeedOptions(exo) }
+        labels += "Audio Track"
+        actions += { showPlayerAudioTrackOptions(exo) }
+
+        val title = liveChannel?.displayName?.let { "Player Options · $it" } ?: "Player Options"
+        android.app.AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.invoke()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+        DiagnosticLogger.log(
+            "UI", "PLAYER_OPTIONS_OPENED",
+            "liveChannel=${liveChannel != null} currentAiring=${airing != null} " +
+                "recordingState=${recordingState?.toString() ?: "unknown"}"
+        )
+    }
+
+    private fun showPlayerPlaybackSpeedOptions(exo: ExoPlayer) {
+        val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val labels = arrayOf("0.25×", "0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×")
+        val current = exo.playbackParameters.speed
+        val selected = speeds.indices.minByOrNull { kotlin.math.abs(speeds[it] - current) } ?: 3
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Playback Speed")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                if (which in speeds.indices && player === exo) {
+                    exo.setPlaybackParameters(PlaybackParameters(speeds[which]))
+                    DiagnosticLogger.log("PLAYBACK", "PLAYER_SPEED_CHANGED",
+                        "speed=${speeds[which]}")
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("Back", null)
+            .show()
+    }
+
+    private fun showPlayerAudioTrackOptions(exo: ExoPlayer) {
+        val choices = exo.currentTracks.groups
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { group ->
+                (0 until group.length)
+                    .filter { group.isTrackSupported(it) }
+                    .map { index ->
+                        val format = group.getTrackFormat(index)
+                        val parts = listOfNotNull(
+                            format.label?.takeIf(String::isNotBlank),
+                            format.language?.takeIf { it.isNotBlank() && !it.equals("und", true) },
+                            format.channelCount.takeIf { it > 0 }?.let { "${it}ch" }
+                        ).distinct()
+                        PlayerAudioTrackChoice(
+                            group,
+                            index,
+                            parts.joinToString(" · ").ifBlank { "Audio track ${index + 1}" }
+                        )
+                    }
+            }
+
+        val labels = arrayOf("Auto") + choices.map { it.label }.toTypedArray()
+        val selectedChoice = choices.indexOfFirst { it.group.isTrackSelected(it.trackIndex) }
+        val selected = if (selectedChoice >= 0) selectedChoice + 1 else 0
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Audio Track")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                if (player === exo) {
+                    val builder = exo.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    if (which > 0) {
+                        val choice = choices.getOrNull(which - 1)
+                        if (choice != null) {
+                            builder.setOverrideForType(
+                                TrackSelectionOverride(choice.group.mediaTrackGroup, choice.trackIndex)
+                            )
+                        }
+                    }
+                    exo.trackSelectionParameters = builder.build()
+                    DiagnosticLogger.log("PLAYBACK", "PLAYER_AUDIO_TRACK_CHANGED",
+                        "selection=${labels.getOrElse(which) { "Auto" }}")
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("Back", null)
+            .show()
+    }
+
+    private fun setCurrentProgramRecording(
+        airing: ProgramAiring,
+        channel: OtaChannel,
+        start: Boolean
+    ) {
+        val action = if (start) "start" else "stop"
+        Toast.makeText(
+            this,
+            if (start) "Starting recording on Tablo…" else "Stopping recording on Tablo…",
+            Toast.LENGTH_SHORT
+        ).show()
+        DiagnosticLogger.log(
+            "RECORDINGS",
+            if (start) "CURRENT_PROGRAM_RECORD_REQUESTED" else "CURRENT_PROGRAM_STOP_REQUESTED",
+            "channelId=${channel.identifier} airingPathPresent=${airing.path.isNotBlank()}"
+        )
         worker.execute {
             try {
-                api.scheduleAiring(airing.path)
+                if (start) api.scheduleAiring(airing.path) else api.unscheduleAiring(airing.path)
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "${airing.title}: recording requested on Tablo.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (start) {
+                        Toast.makeText(
+                            this,
+                            "Tablo accepted recording for ${airing.title}.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Stopped recording ${airing.title}. Live playback continues.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
-                DiagnosticLogger.log("RECORDINGS", "CURRENT_PROGRAM_RECORD_CONFIRMED",
-                    "channelId=${channel.identifier} title=${airing.title}")
+                DiagnosticLogger.log(
+                    "RECORDINGS",
+                    if (start) "CURRENT_PROGRAM_RECORD_CONFIRMED" else "CURRENT_PROGRAM_STOP_CONFIRMED",
+                    "channelId=${channel.identifier} title=${airing.title}"
+                )
             } catch (e: Exception) {
-                DiagnosticLogger.warn("RECORDINGS", "CURRENT_PROGRAM_RECORD_FAILED",
-                    "channelId=${channel.identifier}", e)
+                DiagnosticLogger.warn(
+                    "RECORDINGS",
+                    if (start) "CURRENT_PROGRAM_RECORD_FAILED" else "CURRENT_PROGRAM_STOP_FAILED",
+                    "channelId=${channel.identifier}", e
+                )
                 runOnUiThread {
                     Toast.makeText(
                         this,
-                        "Tablo could not start recording ${airing.title}: ${e.message ?: e.javaClass.simpleName}",
+                        "Tablo could not ${action} recording ${airing.title}: ${e.message ?: e.javaClass.simpleName}",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -2000,25 +2184,11 @@ class MainActivity : Activity() {
         videoFrame.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(22), dp(24), 0)
         })
-        val recordButton = Button(this).apply {
-            text = "RECORD"
-            textSize = 13f
-            minWidth = dp(100)
-            minHeight = dp(44)
-            isFocusable = true
-            contentDescription = "Record current live program"
-            visibility = if (playingChannel != null) View.VISIBLE else View.GONE
-            setOnClickListener { recordCurrentProgramFromPlayer() }
-        }
-        videoFrame.addView(recordButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(24), dp(18), 0, 0)
-        })
         root.addView(videoFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             clock.visibility = visibility
-            recordButton.visibility = if (playingChannel != null) visibility else View.GONE
             if (visibility == View.VISIBLE) startPlaybackClock(playbackSession) else stopPlaybackClock()
         })
         (view.videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
@@ -2046,6 +2216,17 @@ class MainActivity : Activity() {
         val exo = ExoPlayer.Builder(this, Mpeg2FrameRateRenderersFactory(this)).build()
         player = exo
         view.player = exo
+        val settingsButton = view.findViewById<View>(androidx.media3.ui.R.id.exo_settings)
+        if (settingsButton != null) {
+            // Keep ExoPlayer's existing settings button in the controller, but replace
+            // Media3's small built-in popup with the app's combined live-recording panel.
+            settingsButton.setOnClickListener {
+                showPlayerOptionsPanel(exo, playbackSession, channel)
+            }
+        } else {
+            DiagnosticLogger.warn("UI", "PLAYER_SETTINGS_BUTTON_NOT_FOUND",
+                "customPlayerOptionsUnavailable=true")
+        }
         DiagnosticLogger.log("MEDIA3", "PLAYER_INITIALIZED", "playbackSession=$playbackSession channel=${channel.displayName}")
 
         var firstFrameLogged = false
