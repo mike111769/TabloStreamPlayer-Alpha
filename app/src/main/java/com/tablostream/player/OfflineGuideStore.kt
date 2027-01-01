@@ -75,7 +75,7 @@ class OfflineGuideStore(context: Context) {
         var normalizedCount = 0
         val displayAirings = airings.map { airing ->
             val title = normalizeGuideText(airing.title).ifBlank { "Program information unavailable" }
-            val subtitle = normalizeGuideText(airing.subtitle)
+            val subtitle = normalizeGuideSubtitle(airing.subtitle)
             val description = normalizeGuideText(airing.description)
             if (title != airing.title || subtitle != airing.subtitle || description != airing.description) normalizedCount++
             airing.copy(title = title, subtitle = subtitle, description = description)
