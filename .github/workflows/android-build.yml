@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-debug-${{ github.ref }}
@@ -45,10 +45,27 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew --no-daemon --stacktrace assembleDebug
 
-      - name: Upload debug APK
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: tablo-stream-player-alpha-debug
           path: app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish permanent Alpha release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: alpha-build-${{ github.run_number }}
+          name: Alpha Build #${{ github.run_number }}
+          body: |
+            Automated Alpha APK build.
+
+            - Branch: `offline-first-guide-diagnostics`
+            - Commit: `${{ github.sha }}`
+            - Workflow run: #${{ github.run_number }}
+
+            This is a development pre-release. The APK is attached below.
+          files: app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
+          fail_on_unmatched_files: true
+          prerelease: true
