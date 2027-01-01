@@ -107,7 +107,8 @@ Safeguards: never uninstall the app or clear its data for a routine update; only
 - Show cached guide data and available cached logos immediately; run freshness checks and updates in the background.
 - Freshness uses the Tablo's local `last_update`. Normal viewing must not depend on a cloud guide or WAN lookup.
 - The local Tablo must still be reachable for guide refresh, live streams, and recording operations.
-- Preserve guide-position restore, the established 30-minute horizontal timeline behavior, current aspect-ratio/scaling, and sidebar labels **Tablo Recordings** and **Future Recordings**.
+- When returning from live TV, preserve the selected channel, but keep the guide timeline aligned with the current time. If the user watches the same channel for 1, 2, or 12 hours, the guide must show what is airing now—not the programs that aired when live viewing began. Do not freeze the guide's time position for the duration of playback. This is distinct from restoring channel/navigation context when returning from Settings.
+- Preserve the established 30-minute horizontal timeline behavior, current aspect-ratio/scaling, and sidebar labels **Tablo Recordings** and **Future Recordings**.
 - MENU in GUIDE belongs to guide-sidebar navigation. Do not remap it to a player popup.
 
 ### Player Options and live recording — user-confirmed Jan 1, 2027
@@ -140,7 +141,8 @@ An in-progress recording may not yet be available for playback. This motivated t
 - Test CHANNEL UP/DOWN paging and LEFT-to-sidebar behavior.
 - Confirm MENU in GUIDE opens the sidebar.
 - Verify Tablo Recordings, Future Recordings, and Settings remain accessible.
-- Enter/leave screens and confirm the previous guide position is restored.
+- Enter/leave screens and confirm the selected channel is retained where appropriate, while the guide timeline remains current.
+- Long-session test: start live TV, leave it playing on the same channel for an extended period (including a multi-hour/12-hour scenario when practical), then return to the guide. Confirm it shows the current airing/time window, not the schedule from when playback started.
 - Later test without WAN while keeping local Wi-Fi/LAN and Tablo available.
 
 ### Live playback / recovery
