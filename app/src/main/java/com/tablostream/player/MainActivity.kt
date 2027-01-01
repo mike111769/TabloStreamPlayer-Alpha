@@ -36,6 +36,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -77,6 +78,12 @@ class MainActivity : Activity() {
         getSharedPreferences("channel_resolutions", MODE_PRIVATE)
     }
     private var guideView: EpgGuideView? = null
+    private var preparedGuideData: PreparedGuideData = EpgGuideView.emptyPrepared()
+    private val guidePresentationGeneration = AtomicLong(0L)
+    private var guideUpdateIndicator: TextView? = null
+    private val guideUpdateIndicatorGeneration = AtomicLong(0L)
+    private var guideUpdateIndicatorShowRunnable: Runnable? = null
+    private var guideUpdateIndicatorHideRunnable: Runnable? = null
     private var guideChannels: List<OtaChannel> = emptyList()
     private var guideAirings: List<ProgramAiring> = emptyList()
     private var guideStatusText: TextView? = null
@@ -109,21 +116,54 @@ class MainActivity : Activity() {
         activeSessionId = DiagnosticLogger.beginSession()
         DiagnosticLogger.installCrashHandler()
         api = TabloApi(this)
-        restoreOfflineCaches()
         registerNetworkDiagnostics()
+
         if (api.session == null) {
             DiagnosticLogger.log("AUTH", "FIRST_RUN_SIGN_IN_REQUIRED")
             showSignInScreen()
-        } else {
-            buildUi()
+            DiagnosticLogger.log("APP", "OFFLINE_FIRST_STARTUP", "sessionPresent=false guideCached=false")
+            return
         }
-        val cachedAge = if (guideCacheSavedAtMs > 0L) System.currentTimeMillis() - guideCacheSavedAtMs else Long.MAX_VALUE
-        DiagnosticLogger.log("APP", "OFFLINE_FIRST_STARTUP",
-            "sessionPresent=${api.session != null} guideCached=${guideChannels.isNotEmpty() && guideAirings.isNotEmpty()} recordingsCached=${recordingItems.isNotEmpty()} " +
-                "guideAgeMs=${if (cachedAge == Long.MAX_VALUE) -1 else cachedAge}")
-        if (api.session != null) {
-            // Compare the locally verified snapshot with the Tablo guide revision at every startup.
-            refreshGuideInBackground("startup")
+
+        // Create the guide shell immediately. Cache I/O, JSON parsing, normalization,
+        // sorting, and grouping all happen on a worker before data reaches the view.
+        buildUi()
+        val cacheLoadStarted = SystemClock.elapsedRealtime()
+        worker.execute {
+            restoreOfflineCaches()
+            val restoredChannels = guideChannels
+            val restoredAirings = guideAirings
+            val prepared = EpgGuideView.prepare(restoredChannels, restoredAirings)
+            val cachedAge = if (guideCacheSavedAtMs > 0L)
+                System.currentTimeMillis() - guideCacheSavedAtMs else Long.MAX_VALUE
+            DiagnosticLogger.log(
+                "APP",
+                "OFFLINE_FIRST_STARTUP",
+                "sessionPresent=true guideCached=${restoredChannels.isNotEmpty() && restoredAirings.isNotEmpty()} " +
+                    "recordingsCached=${recordingItems.isNotEmpty()} " +
+                    "guideAgeMs=${if (cachedAge == Long.MAX_VALUE) -1 else cachedAge} " +
+                    "cacheRestoreAndPrepareMs=${SystemClock.elapsedRealtime() - cacheLoadStarted}"
+            )
+            runOnUiThread {
+                if (!isFinishing) {
+                    // Keep the prepared snapshot even if the user has opened another panel.
+                    preparedGuideData = prepared
+                    guideView?.submitPrepared(prepared)
+                    if (currentScreen == Screen.GUIDE) {
+                        guideView?.selectedChannel()?.let { selected ->
+                            updateGuideInfo(selected, guideView?.selectedProgram())
+                        }
+                        guideStatusText?.text = if (restoredChannels.isEmpty() || restoredAirings.isEmpty()) {
+                            "No complete cached guide yet · checking your Tablo locally"
+                        } else {
+                            "Offline guide ready · ${restoredChannels.size} channels · ${restoredAirings.size} listings"
+                        }
+                    }
+                }
+            }
+            media3Handler.post {
+                if (!isFinishing && api.session != null) refreshGuideInBackground("startup")
+            }
         }
     }
 
@@ -211,6 +251,9 @@ class MainActivity : Activity() {
             return
         }
 
+        val indicatorToken = beginGuideUpdateIndicator("Updating logos…")
+        var logosUpdated = false
+        var guideApplyQueued = false
         worker.execute {
             try {
                 if (!isValidatedInternetAvailable()) {
@@ -230,11 +273,13 @@ class MainActivity : Activity() {
                 if (enrichedChannels != cached.channels) {
                     offlineGuideStore.write(identity, enrichedChannels, cached.airings,
                         cached.savedAtMs, cached.serverGuideLastUpdate)
-                    runOnUiThread {
+                    logosUpdated = true
+                    guideApplyQueued = true
+                    updateGuide(enrichedChannels, cached.airings) {
                         guideCacheSavedAtMs = cached.savedAtMs
                         guideServerLastUpdate = cached.serverGuideLastUpdate
                         legacyGuideCacheRestored = false
-                        updateGuide(enrichedChannels, cached.airings)
+                        finishGuideUpdateIndicator(indicatorToken, "Logos updated")
                     }
                     DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SAVED",
                         "source=$source channels=${enrichedChannels.size} " +
@@ -249,6 +294,9 @@ class MainActivity : Activity() {
                     "source=$source", e)
             } finally {
                 cloudLogoRefreshInProgress.set(false)
+                if (!guideApplyQueued) {
+                    finishGuideUpdateIndicator(indicatorToken, if (logosUpdated) "Logos updated" else null)
+                }
             }
         }
     }
@@ -363,6 +411,46 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    private fun beginGuideUpdateIndicator(message: String): Long {
+        val token = guideUpdateIndicatorGeneration.incrementAndGet()
+        media3Handler.post {
+            guideUpdateIndicatorShowRunnable?.let(media3Handler::removeCallbacks)
+            guideUpdateIndicatorHideRunnable?.let(media3Handler::removeCallbacks)
+            guideUpdateIndicator?.visibility = View.GONE
+            val show = Runnable {
+                if (guideUpdateIndicatorGeneration.get() == token && currentScreen == Screen.GUIDE) {
+                    guideUpdateIndicator?.apply {
+                        text = message
+                        visibility = View.VISIBLE
+                    }
+                }
+            }
+            guideUpdateIndicatorShowRunnable = show
+            media3Handler.postDelayed(show, UPDATE_INDICATOR_DELAY_MS)
+        }
+        return token
+    }
+
+    private fun finishGuideUpdateIndicator(token: Long, completedMessage: String? = null) {
+        media3Handler.post {
+            if (guideUpdateIndicatorGeneration.get() != token) return@post
+            guideUpdateIndicatorShowRunnable?.let(media3Handler::removeCallbacks)
+            guideUpdateIndicatorShowRunnable = null
+            val indicator = guideUpdateIndicator
+            if (completedMessage != null && indicator?.visibility == View.VISIBLE &&
+                currentScreen == Screen.GUIDE) {
+                indicator.text = completedMessage
+                val hide = Runnable {
+                    if (guideUpdateIndicatorGeneration.get() == token) indicator.visibility = View.GONE
+                }
+                guideUpdateIndicatorHideRunnable = hide
+                media3Handler.postDelayed(hide, UPDATE_INDICATOR_COMPLETE_MS)
+            } else {
+                indicator?.visibility = View.GONE
+            }
+        }
+    }
+
     private fun updateGuideInfo(channel: OtaChannel, airing: ProgramAiring?) {
         guideInfoText?.text = if (airing == null) {
             "${channel.displayName}  ·  No listing at this time"
@@ -383,7 +471,7 @@ class MainActivity : Activity() {
             created.onSelectedProgramChanged = ::updateGuideInfo
             created.onOpenSidebar = ::openSidebar
         }
-        view.submit(guideChannels, guideAirings)
+        view.submitPrepared(preparedGuideData)
         (view.parent as? android.view.ViewGroup)?.removeView(view)
         val root = FrameLayout(this)
         root.addView(view, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(78) })
@@ -407,11 +495,34 @@ class MainActivity : Activity() {
         footer.addView(guideInfoText)
         footer.addView(help)
         root.addView(footer, FrameLayout.LayoutParams(-1, dp(78), Gravity.BOTTOM))
+        guideUpdateIndicator = TextView(this).apply {
+            textSize = 11f
+            setTextColor(0xfff2f4f8.toInt())
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            background = GradientDrawable().apply {
+                setColor(0xe61b2433.toInt())
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), 0xff3a4b65.toInt())
+            }
+            visibility = View.GONE
+            elevation = dp(4).toFloat()
+        }
+        root.addView(
+            guideUpdateIndicator,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                marginEnd = dp(14)
+            }
+        )
         setContentView(root)
         guideStatusText = help
         view.selectedChannel()?.let { selected -> updateGuideInfo(selected, view.selectedProgram()) }
         if (guideChannels.isEmpty() || guideAirings.isEmpty()) {
-            guideStatusText?.text = if (api.session == null) "Sign in to load your Tablo guide" else "No cached guide yet · attempting local Tablo refresh"
+            guideStatusText?.text = if (api.session == null) "Sign in to load your Tablo guide" else "Loading saved guide…"
         } else {
             guideStatusText?.text = "Offline guide ready · ${guideChannels.size} channels · ${guideAirings.size} listings"
         }
@@ -1029,16 +1140,16 @@ class MainActivity : Activity() {
                     DiagnosticLogger.warn("GUIDE", "POST_LOGIN_GUIDE_CHECK_FAILED_CACHE_RETAINED", "", e)
                 }
                 runOnUiThread {
+                    val message = syncResult?.message
+                        ?: "Signed in. The guide could not be checked yet: ${guideError?.message ?: "local Tablo unavailable"}"
                     if (syncResult != null) {
                         guideCacheSavedAtMs = syncResult.snapshot.savedAtMs
                         guideServerLastUpdate = syncResult.snapshot.serverGuideLastUpdate
                         legacyGuideCacheRestored = false
-                        updateGuide(syncResult.snapshot.channels, syncResult.snapshot.airings)
+                        updateGuide(syncResult.snapshot.channels, syncResult.snapshot.airings, message)
                     } else {
-                        updateGuide(guideChannels, guideAirings)
+                        updateGuide(guideChannels, guideAirings, message)
                     }
-                    val message = syncResult?.message
-                        ?: "Signed in. The guide could not be checked yet: ${guideError?.message ?: "local Tablo unavailable"}"
                     if (currentScreen == Screen.SIGN_IN) {
                         buildUi()
                         guideStatusText?.text = message
@@ -1087,6 +1198,7 @@ class MainActivity : Activity() {
             DiagnosticLogger.log("GUIDE", "REFRESH_SKIPPED", "reason=already_running")
             return
         }
+        val indicatorToken = beginGuideUpdateIndicator("Updating guide…")
         DiagnosticLogger.log("GUIDE", "REFRESH_REQUESTED",
             "reason=$reason cachedChannels=${guideChannels.size} cachedAirings=${guideAirings.size}")
         worker.execute {
@@ -1105,21 +1217,36 @@ class MainActivity : Activity() {
                 } else {
                     checkGuideCacheAgainstServerOnWorker(reason)
                 }
+
                 runOnUiThread {
                     guideCacheSavedAtMs = result.snapshot.savedAtMs
                     guideServerLastUpdate = result.snapshot.serverGuideLastUpdate
                     legacyGuideCacheRestored = false
-                    updateGuide(result.snapshot.channels, result.snapshot.airings)
-                    guideStatusText?.text = result.message
+                    val guideChanged = result.downloaded ||
+                        result.snapshot.channels != guideChannels ||
+                        result.snapshot.airings != guideAirings
+                    if (guideChanged) {
+                        updateGuide(result.snapshot.channels, result.snapshot.airings, result.message) {
+                            finishGuideUpdateIndicator(
+                                indicatorToken,
+                                if (result.downloaded) "Guide updated" else "Guide ready"
+                            )
+                        }
+                    } else {
+                        guideStatusText?.text = result.message
+                        finishGuideUpdateIndicator(indicatorToken)
+                    }
                     if (::status.isInitialized) status.text = result.message
                     settingsLastRefreshText?.text = guideCacheSummary()
                     DiagnosticLogger.log("GUIDE", "STARTUP_GUIDE_CHECK_COMPLETE",
-                        "downloaded=${result.downloaded} channels=${result.snapshot.channels.size} " +
-                            "airings=${result.snapshot.airings.size} serverRevisionPresent=${result.snapshot.serverGuideLastUpdate.isNotBlank()}")
+                        "downloaded=${result.downloaded} changed=$guideChanged " +
+                            "channels=${result.snapshot.channels.size} airings=${result.snapshot.airings.size} " +
+                            "serverRevisionPresent=${result.snapshot.serverGuideLastUpdate.isNotBlank()}")
                 }
             } catch (e: Exception) {
                 DiagnosticLogger.warn("GUIDE", "REFRESH_FAILED_COMPLETE_CACHE_RETAINED reason=$reason", "", e)
                 runOnUiThread {
+                    finishGuideUpdateIndicator(indicatorToken)
                     guideStatusText?.text = if (guideChannels.isNotEmpty() && guideAirings.isNotEmpty()) {
                         "Tablo unavailable · saved guide remains available offline (${guideAirings.size} listings)"
                     } else {
@@ -1137,9 +1264,9 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Tablo's documented guide-status response exposes last_update, not a guide MD5.
-     * The local snapshot has its own MD5 integrity check; last_update is compared before
-     * deciding whether the complete guide needs to be downloaded again.
+     * Tablo's local last_update revision is the freshness signal for the cached guide.
+     * No content hash is needed: the saved snapshot's structure and completeness are checked
+     * when it is read, and revision equality determines whether Tablo has newer guide data.
      */
     private fun checkGuideCacheAgainstServerOnWorker(
         reason: String,
@@ -1156,10 +1283,10 @@ class MainActivity : Activity() {
         }.orEmpty()
         val identity = currentGuideIdentity() ?: throw ApiException(401, "Tablo session is unavailable.")
         val cached = offlineGuideStore.read(identity)
-        val cacheAge = cached?.let { (System.currentTimeMillis() - it.savedAtMs).coerceAtLeast(0L) }
+
         if (cached != null && serverRevision.isNotBlank() &&
             cached.serverGuideLastUpdate == serverRevision) {
-            DiagnosticLogger.log("OFFLINE_CACHE", "LOCAL_MD5_VALID_SERVER_GUIDE_REVISION_MATCH",
+            DiagnosticLogger.log("OFFLINE_CACHE", "CACHED_GUIDE_REVISION_MATCH",
                 "reason=$reason channels=${cached.channels.size} airings=${cached.airings.size}")
             val enrichedChannels = enrichChannelLogosFromTabloMetadata(cached.channels)
             if (enrichedChannels != cached.channels) {
@@ -1169,13 +1296,13 @@ class MainActivity : Activity() {
             return GuideSyncResult(
                 GuideSnapshot(enrichedChannels, cached.airings, cached.savedAtMs, serverRevision),
                 false,
-                "Saved guide verified · Tablo guide has not changed · ${enrichedChannels.size} channels"
+                "Saved guide is current · ${enrichedChannels.size} channels"
             )
         }
-        if (cached != null && serverRevision.isBlank() && cacheAge != null &&
-            cacheAge <= GUIDE_REFRESH_INTERVAL_MS) {
-            DiagnosticLogger.log("OFFLINE_CACHE", "SERVER_REVISION_MISSING_USING_FRESH_MD5_VALID_CACHE",
-                "reason=$reason ageMs=$cacheAge")
+
+        if (cached != null && serverRevision.isBlank()) {
+            DiagnosticLogger.log("OFFLINE_CACHE", "TABLO_GUIDE_REVISION_UNAVAILABLE_USING_CACHE",
+                "reason=$reason channels=${cached.channels.size} airings=${cached.airings.size}")
             val enrichedChannels = enrichChannelLogosFromTabloMetadata(cached.channels)
             if (enrichedChannels != cached.channels) {
                 offlineGuideStore.write(identity, enrichedChannels, cached.airings,
@@ -1184,9 +1311,10 @@ class MainActivity : Activity() {
             return GuideSyncResult(
                 GuideSnapshot(enrichedChannels, cached.airings, cached.savedAtMs, cached.serverGuideLastUpdate),
                 false,
-                "Saved guide MD5 verified · Tablo revision unavailable · using recent saved guide"
+                "Saved guide loaded · Tablo revision unavailable"
             )
         }
+
         DiagnosticLogger.log("OFFLINE_CACHE", "GUIDE_DOWNLOAD_REQUIRED",
             "reason=$reason cachePresent=${cached != null} cachedRevisionPresent=${cached?.serverGuideLastUpdate?.isNotBlank() == true} " +
                 "serverRevisionPresent=${serverRevision.isNotBlank()} " +
@@ -1197,10 +1325,6 @@ class MainActivity : Activity() {
             "Guide updated from Tablo and saved locally · ${downloaded.channels.size} channels · ${downloaded.airings.size} listings")
     }
 
-    /**
-     * Prefer the cloud guide-grid artwork metadata used by TabloView when it is reachable.
-     * Preserve local Tablo URLs as a fallback; the guide itself remains fully LAN/offline capable.
-     */
     private fun enrichChannelLogosFromTabloMetadata(
         channels: List<OtaChannel>,
         backfillCloudIdentifiers: Boolean = true
@@ -1331,15 +1455,37 @@ class MainActivity : Activity() {
         return GuideSnapshot(loadedChannels, loadedAirings, savedAt, serverGuideLastUpdate)
     }
 
-    private fun updateGuide(channels: List<OtaChannel>, airings: List<ProgramAiring>) {
-        guideChannels = channels
-        guideAirings = airings
-        guideView?.submit(channels, airings)
-        if (channels.isEmpty() || airings.isEmpty()) {
-            guideStatusText?.text = if (api.session == null) "Open the sidebar and sign in to load the Tablo guide." else
-                "No complete local program schedule is available."
-        } else {
-            guideStatusText?.text = "Offline guide ready · ${channels.size} channels · ${airings.size} listings"
+    private fun updateGuide(
+        channels: List<OtaChannel>,
+        airings: List<ProgramAiring>,
+        statusMessage: String? = null,
+        onApplied: (() -> Unit)? = null
+    ) {
+        if (isFinishing || isDestroyed) {
+            onApplied?.invoke()
+            return
+        }
+        val generation = guidePresentationGeneration.incrementAndGet()
+        worker.execute {
+            val prepared = EpgGuideView.prepare(channels, airings)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || generation != guidePresentationGeneration.get()) {
+                    onApplied?.invoke()
+                    return@runOnUiThread
+                }
+                guideChannels = channels
+                guideAirings = airings
+                preparedGuideData = prepared
+                guideView?.submitPrepared(prepared)
+                val defaultMessage = if (channels.isEmpty() || airings.isEmpty()) {
+                    if (api.session == null) "Open the sidebar and sign in to load the Tablo guide."
+                    else "No complete local program schedule is available."
+                } else {
+                    "Offline guide ready · ${channels.size} channels · ${airings.size} listings"
+                }
+                guideStatusText?.text = statusMessage ?: defaultMessage
+                onApplied?.invoke()
+            }
         }
     }
 
@@ -1353,7 +1499,7 @@ class MainActivity : Activity() {
         else "Complete offline guide"
         val detail = if (legacyGuideCacheRestored)
             "\nReconnect to your Tablo locally to replace this legacy copy with a verified full snapshot."
-        else "\nLocal MD5 verified; Tablo last-update checked when connected."
+        else "\nTablo last-update checked when connected."
         return "$cacheLabel: ${guideChannels.size} channels, ${guideAirings.size} listings" +
             "\nLast saved: $last\nAge: ${ageMs / 60_000L} minutes$detail"
     }
@@ -2149,6 +2295,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        guideUpdateIndicatorShowRunnable?.let(media3Handler::removeCallbacks)
+        guideUpdateIndicatorHideRunnable?.let(media3Handler::removeCallbacks)
+        guideUpdateIndicatorShowRunnable = null
+        guideUpdateIndicatorHideRunnable = null
         NativeFfmpeg.stopPlayback()
         media3Monitor?.let(media3Handler::removeCallbacks)
         media3Monitor = null
@@ -2211,6 +2361,8 @@ class MainActivity : Activity() {
         private const val STALL_LOG_COOLDOWN_MS = 15_000L
         private const val LOCAL_TABLO_PROBE_INTERVAL_MS = 60_000L
         private const val WIFI_GUIDE_REFRESH_DEBOUNCE_MS = 2_500L
+        private const val UPDATE_INDICATOR_DELAY_MS = 1_200L
+        private const val UPDATE_INDICATOR_COMPLETE_MS = 1_500L
         private const val INTERNET_STATE_RECHECK_DELAY_MS = 500L
     }
 }
