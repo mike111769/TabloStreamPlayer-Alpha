@@ -42,7 +42,7 @@ internal class GuideImageCache(context: Context) {
         io.execute {
             try {
                 val file = File(directory, "$key.img")
-                val bitmap = if (file.isFile && file.length() in 1..MAX_IMAGE_BYTES) {
+                val bitmap = if (file.isFile && file.length() in 1L..MAX_IMAGE_BYTES) {
                     BitmapFactory.decodeFile(file.absolutePath) ?: fetchAndStore(url, file)
                 } else fetchAndStore(url, file)
                 if (bitmap != null) {

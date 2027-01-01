@@ -904,7 +904,7 @@ class MainActivity : Activity() {
             "\nReconnect to your Tablo locally to replace this legacy copy with a verified full snapshot."
         else "\nStored locally; stale data is kept until a complete replacement succeeds."
         return "$cacheLabel: ${guideChannels.size} channels, ${guideAirings.size} listings" +
-            "\nLast saved: $last\nAge: ${ageMs / 60_000L} minutes$detail
+            "\nLast saved: $last\nAge: ${ageMs / 60_000L} minutes$detail"
     }
 
     private fun refreshGuideInBackgroundIfNeeded() = refreshGuideInBackground("manual")
