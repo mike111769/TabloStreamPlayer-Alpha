@@ -23,7 +23,7 @@ class OfflineGuideStore(context: Context) {
     @Synchronized
     fun read(identity: GuideCacheIdentity): OfflineGuideSnapshot? {
         return try {
-        if (!file.isFile || file.length() !in 1..MAX_CACHE_BYTES) return null
+        if (!file.isFile || file.length() !in 1L..MAX_CACHE_BYTES) return null
         val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         if (root.optInt("schema") != SCHEMA_VERSION ||
             !root.optBoolean("complete", false) ||

@@ -39,11 +39,10 @@ object DiagnosticLogger {
     private val queue = ArrayBlockingQueue<QueueItem>(QUEUE_CAPACITY)
     private val sequence = AtomicLong(0L)
     private val droppedEntries = AtomicLong(0L)
-    private val timestampFormat = ThreadLocal.withInitial {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+    private val timestampFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
     }
+    private val timestampLock = Any()
 
     @Volatile private var logFile: File? = null
     @Volatile private var initialized = false
@@ -154,7 +153,7 @@ object DiagnosticLogger {
         detail: String,
         throwable: Throwable?
     ) {
-        val wallTimestamp = timestampFormat.get().format(Date())
+        val wallTimestamp = synchronized(timestampLock) { timestampFormat.format(Date()) }
         val safeEvent = redact(event)
         val safeDetail = redact(detail)
         val stack = throwable?.stackTraceToString()?.let(::redact).orEmpty()
