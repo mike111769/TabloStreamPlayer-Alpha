@@ -249,6 +249,61 @@ class TabloApi(private val context: Context) {
             .orEmpty()
     }
 
+    /**
+     * TabloView also reads each channel's logo metadata from Tablo's authenticated cloud guide grid.
+     * Use that as a fallback only for OTA channels whose local /batch metadata had no usable logo.
+     * The URLs are persisted in the offline guide snapshot and downloaded by GuideImageCache.
+     */
+    fun fetchCloudChannelLogos(channelIdentifiers: Set<String>): Map<String, String> {
+        if (channelIdentifiers.isEmpty()) return emptyMap()
+        val s = requireSession()
+        val result = LinkedHashMap<String, String>()
+        val headers = mapOf(
+            "Authorization" to "Bearer ${s.accountToken}",
+            "Lighthouse" to s.lighthouseToken,
+            "User-Agent" to CLOUD_AGENT,
+            "Accept" to "application/json"
+        )
+        val today = java.time.LocalDate.now()
+        val days = listOf(today.minusDays(1), today)
+        for (day in days) {
+            try {
+                // Same Tablo cloud guide-grid endpoint and metadata source used by TabloView.
+                val response = cloudRequest(
+                    method = "GET",
+                    path = "/api/v2/account/${s.lighthouseToken}/guide/grid/?day=$day&limit=200",
+                    body = null,
+                    headers = headers
+                )
+                val grid = response.optJSONArray("grid") ?: JSONArray()
+                for (index in 0 until grid.length()) {
+                    val channel = grid.optJSONObject(index)?.optJSONObject("channel") ?: continue
+                    val identifier = channel.optString("identifier")
+                    if (identifier !in channelIdentifiers || result.containsKey(identifier)) continue
+                    val kind = channel.optString("kind")
+                    if (kind.isNotBlank() && !kind.equals("ota", ignoreCase = true)) continue
+                    val logo = preferredChannelLogo(channel)
+                    if (logo.isNotBlank()) result[identifier] = logo
+                }
+                DiagnosticLogger.log(
+                    "GUIDE",
+                    "CLOUD_CHANNEL_LOGO_METADATA_BATCH",
+                    "day=$day gridEntries=${grid.length()} matched=${result.size} requested=${channelIdentifiers.size}"
+                )
+                if (result.keys.containsAll(channelIdentifiers)) break
+            } catch (e: Exception) {
+                // Cloud artwork is optional. A failure must never make the local guide unavailable.
+                DiagnosticLogger.warn("GUIDE", "CLOUD_CHANNEL_LOGO_METADATA_FAILED", "day=$day", e)
+            }
+        }
+        DiagnosticLogger.log(
+            "GUIDE",
+            "CLOUD_CHANNEL_LOGO_METADATA_COMPLETE",
+            "requested=${channelIdentifiers.size} resolved=${result.size}"
+        )
+        return result
+    }
+
     fun fetchGuideAirings(onProgress: (Int, Int) -> Unit = { _, _ -> }): List<ProgramAiring> {
         DiagnosticLogger.log("GUIDE", "LOCAL_AIRINGS_FETCH_START")
         val paths = localRequest("GET", "/guide/airings") as? JSONArray
