@@ -270,11 +270,8 @@ class MainActivity : Activity() {
         guideInfoText?.text = if (airing == null) {
             "${channel.displayName}  ·  No listing at this time"
         } else {
-            val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.startMs)) +
-                " – " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.endMs))
             "${channel.displayName}  ·  ${airing.title}" +
-                (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "") +
-                "  ·  $time"
+                (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "")
         }
     }
 
