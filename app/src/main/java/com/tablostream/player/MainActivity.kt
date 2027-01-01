@@ -917,8 +917,8 @@ class MainActivity : Activity() {
                     }
                 }
                 runOnUiThread {
-                    status.text = "Connected to Tablo · checking your saved guide…"
-                    signInGuideStepText?.text = "✓   2. Connected to Tablo · verifying guide…"
+                    status.text = "Tablo device selected · connecting to it locally…"
+                    signInGuideStepText?.text = "…   2. Connecting to your Tablo locally…"
                 }
                 restoreOfflineCaches()
                 var syncResult: GuideSyncResult? = null
@@ -1052,6 +1052,7 @@ class MainActivity : Activity() {
         onProgress: ((String) -> Unit)? = null
     ): GuideSyncResult {
         api.validateConnection()
+        onProgress?.invoke("Connected to Tablo · checking your saved guide…")
         val serverStatus = api.guideStatus()
         if (serverStatus.has("guide_seeded") && !serverStatus.optBoolean("guide_seeded")) {
             throw ApiException(0, "The Tablo has not finished preparing its guide yet.")
