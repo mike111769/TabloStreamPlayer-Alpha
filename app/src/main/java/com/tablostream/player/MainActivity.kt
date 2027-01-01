@@ -1,9 +1,14 @@
 package com.tablostream.player
 
 import android.app.Activity
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.graphics.Typeface
 import android.view.View
 import android.view.WindowManager
@@ -32,30 +37,10 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val diagnosticsExecutor = Executors.newSingleThreadScheduledExecutor()
     private val guideRefreshGuard = GuideRefreshGuard()
-    private val scheduleCache by lazy { GuideScheduleCache(this) }
-    private val guideCache by lazy {
-        val prefs = getSharedPreferences(GUIDE_PREFS, MODE_PRIVATE)
-        GuideCacheStore(object : GuideCacheStorage {
-            override fun read(): String? {
-                val envelope = prefs.getString(KEY_GUIDE_ENVELOPE, null)
-                if (envelope == null &&
-                    (prefs.contains(KEY_CHANNELS) || prefs.contains(KEY_GUIDE_TIME) ||
-                        prefs.contains(KEY_PROFILE_ID) || prefs.contains(KEY_SERVER_ID))) {
-                    clear()
-                }
-                return envelope
-            }
-
-            override fun write(payload: String): Boolean =
-                prefs.edit().putString(KEY_GUIDE_ENVELOPE, payload).commit()
-
-            override fun clear(): Boolean =
-                prefs.edit().remove(KEY_GUIDE_ENVELOPE)
-                    .remove(KEY_CHANNELS).remove(KEY_GUIDE_TIME)
-                    .remove(KEY_PROFILE_ID).remove(KEY_SERVER_ID).commit()
-        })
-    }
+    private val offlineGuideStore by lazy { OfflineGuideStore(this) }
+    private val offlineRecordingCache by lazy { OfflineRecordingCache(this) }
     private lateinit var api: TabloApi
     private lateinit var status: TextView
     private lateinit var email: EditText
@@ -83,6 +68,11 @@ class MainActivity : Activity() {
     private var guideChannels: List<OtaChannel> = emptyList()
     private var guideAirings: List<ProgramAiring> = emptyList()
     private var guideStatusText: TextView? = null
+    private var guideInfoText: TextView? = null
+    private var guideCacheSavedAtMs: Long = 0L
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var localProbe: Runnable? = null
+    private var activeWatchStartedElapsedMs: Long = 0L
     private var currentScreen = Screen.GUIDE
     private var playerReturnScreen = Screen.GUIDE
     private var sidebarPanel: View? = null
@@ -100,21 +90,16 @@ class MainActivity : Activity() {
         activeSessionId = DiagnosticLogger.beginSession()
         DiagnosticLogger.installCrashHandler()
         api = TabloApi(this)
-        guideChannels = loadCachedChannels()
-        currentGuideIdentity()?.let { identity ->
-            scheduleCache.read(identity)?.let { (savedAt, savedAirings) ->
-                guideAirings = savedAirings
-                DiagnosticLogger.log("GUIDE", "SCHEDULE_CACHE_LOADED", "programs=${savedAirings.size} ageMs=${System.currentTimeMillis() - savedAt}")
-            }
-        }
+        restoreOfflineCaches()
+        registerNetworkDiagnostics()
         buildUi()
-        if (api.session != null) {
-            val cachedAt = currentGuideIdentity()?.let { scheduleCache.read(it)?.first } ?: 0L
-            if (cachedAt == 0L || System.currentTimeMillis() - cachedAt > GUIDE_REFRESH_INTERVAL_MS) {
-                refreshGuideInBackground("startup")
-            } else {
-                DiagnosticLogger.log("GUIDE", "SCHEDULE_CACHE_CURRENT", "programs=${guideAirings.size}")
-            }
+        val cachedAge = if (guideCacheSavedAtMs > 0L) System.currentTimeMillis() - guideCacheSavedAtMs else Long.MAX_VALUE
+        DiagnosticLogger.log("APP", "OFFLINE_FIRST_STARTUP",
+            "guideCached=${guideChannels.isNotEmpty() && guideAirings.isNotEmpty()} recordingsCached=${recordingItems.isNotEmpty()} " +
+                "guideAgeMs=${if (cachedAge == Long.MAX_VALUE) -1 else cachedAge}")
+        if (api.session != null && cachedAge > GUIDE_REFRESH_INTERVAL_MS) {
+            // Guide and account metadata refresh through the local Tablo LAN API; no WAN is required.
+            refreshGuideInBackground("startup")
         }
     }
 
@@ -123,22 +108,49 @@ class MainActivity : Activity() {
         val view = guideView ?: EpgGuideView(this).also { created ->
             guideView = created
             created.onSelectedChannel = ::tuneChannel
+            created.onSelectedProgramChanged = { channel, airing ->
+                guideInfoText?.text = if (airing == null) {
+                    "${channel.displayName}  ·  No listing at this time"
+                } else {
+                    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.startMs)) +
+                        " – " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.endMs))
+                    "${channel.displayName}  ·  ${airing.title}" +
+                        (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "") +
+                        "  ·  $time"
+                }
+            }
         }
         view.submit(guideChannels, guideAirings)
         (view.parent as? android.view.ViewGroup)?.removeView(view)
         val root = FrameLayout(this)
-        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        root.addView(view, FrameLayout.LayoutParams(-1, -1).apply { bottomMargin = dp(78) })
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(5), dp(14), dp(5))
+            setBackgroundColor(0xee101820.toInt())
+        }
+        guideInfoText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(0xfff0f3f5.toInt())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         val help = TextView(this).apply {
-            text = "◀ MENU     CHANNEL ▲/▼ PAGE     ▶ NEXT HOURS     SELECT WATCH"
-            textSize = 13f
-            setTextColor(0xffd6e1e7.toInt())
-            setPadding(18, 8, 18, 8)
-            setBackgroundColor(0xcc101820.toInt())
+            text = "◀ MENU    ▲/▼ CHANNEL    ◀/▶ TIME    PAGE/FF 6 HOURS    SELECT WATCH"
+            textSize = 12f
+            setTextColor(0xffaebdc7.toInt())
             gravity = Gravity.END
         }
-        root.addView(help, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        footer.addView(guideInfoText)
+        footer.addView(help)
+        root.addView(footer, FrameLayout.LayoutParams(-1, dp(78), Gravity.BOTTOM))
         setContentView(root)
         guideStatusText = help
+        if (guideChannels.isEmpty() || guideAirings.isEmpty()) {
+            guideStatusText?.text = if (api.session == null) "Sign in to load your Tablo guide" else "No cached guide yet · attempting local Tablo refresh"
+        } else {
+            guideStatusText?.text = "Offline guide ready · ${guideChannels.size} channels · ${guideAirings.size} listings"
+        }
         view.requestFocus()
     }
 
