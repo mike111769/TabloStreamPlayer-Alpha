@@ -435,7 +435,7 @@ class MainActivity : Activity() {
         card.addView(login, LinearLayout.LayoutParams(-1, dp(58)))
         val cardWidth = minOf(dp(680), (resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(280)))
         frame.addView(card, FrameLayout.LayoutParams(cardWidth, -2, Gravity.CENTER))
-        scroll.addView(frame, ScrollView.LayoutParams(-1, -1))
+        scroll.addView(frame, FrameLayout.LayoutParams(-1, -1))
         setContentView(scroll)
         email.requestFocus()
         DiagnosticLogger.log("UI", "FIRST_RUN_SIGN_IN_SCREEN_SHOWN",
