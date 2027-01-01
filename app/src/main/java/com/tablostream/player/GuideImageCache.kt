@@ -49,7 +49,7 @@ internal class GuideImageCache(context: Context) {
                     memory.put(key, bitmap)
                     pruneCache()
                     DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_AVAILABLE", "source=local_cache_or_download")
-                    main.post(onChanged)
+                    main.post { onChanged() }
                 }
             } catch (e: Exception) {
                 DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_UNAVAILABLE", "source=remote_or_disk", e)

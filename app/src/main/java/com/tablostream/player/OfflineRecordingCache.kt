@@ -14,7 +14,8 @@ class OfflineRecordingCache(context: Context) {
     private val atomicFile = AtomicFile(file)
 
     @Synchronized
-    fun read(identity: GuideCacheIdentity): OfflineRecordingSnapshot? = try {
+    fun read(identity: GuideCacheIdentity): OfflineRecordingSnapshot? {
+        return try {
         if (!file.isFile || file.length() !in 1..MAX_CACHE_BYTES) return null
         val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         if (root.optInt("schema") != SCHEMA_VERSION ||
@@ -37,6 +38,7 @@ class OfflineRecordingCache(context: Context) {
     } catch (e: Exception) {
         DiagnosticLogger.warn("OFFLINE_CACHE", "RECORDING_CACHE_READ_FAILED", "cache=offline-recordings-v1", e)
         null
+        }
     }
 
     @Synchronized
