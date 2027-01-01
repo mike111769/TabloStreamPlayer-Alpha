@@ -219,7 +219,7 @@ Relevant player/recording event names include `PLAYER_OPTIONS_OPENED`, `PLAYER_S
 - Public release tags/assets remain in TabloStreamPlayer.
 - Parent workflow `.github/workflows/publish-alpha-release.yml` checks out a pinned Alpha source SHA, checks version metadata, builds the APK, and attaches it to the release.
 - Ordinary Alpha branch pushes create workflow artifacts only.
-- Alpha 2 asset SHA-256: `cf7b4dcd4b26e1e1c0eff82a249b32520c977ebf030b453940d8a1fc560e8248`.
+- Alpha 2 asset SHA-256: `152ffe8a03801b9103ea938c09eec869bbb653db50811b839786d72583569b6d`.
 - Alpha 2 APK: https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.2/tablo-stream-player-alpha-debug.apk
 
 ## Suggested next test session
