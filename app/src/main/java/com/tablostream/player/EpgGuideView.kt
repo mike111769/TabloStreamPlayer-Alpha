@@ -247,7 +247,9 @@ internal class EpgGuideView(context: Context) : View(context) {
                     canvas.clipRect(textLeft, cell.top + dp(3f), textRight, cell.bottom - dp(3f))
                     val titleBaseline = cell.top + rowHeight * 0.34f
                     canvas.drawText(ellipsize(airing.title, textWidth, titlePaint), textLeft, titleBaseline, titlePaint)
-                    val secondary = airing.subtitle.ifBlank { airing.description }
+                    val secondary = normalizeGuideText(airing.subtitle).ifBlank {
+                        normalizeGuideText(airing.description)
+                    }
                     if (secondary.isNotBlank() && textWidth > dp(100f)) {
                         canvas.drawText(ellipsize(secondary, textWidth, subtitlePaint),
                             textLeft, titleBaseline + subtitlePaint.textSize * 1.18f, subtitlePaint)
