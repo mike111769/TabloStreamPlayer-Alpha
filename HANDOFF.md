@@ -26,6 +26,10 @@ The user ran the two-repository synchronization check after the Alpha 2 document
 - Parent fast-forward included `.github/workflows/publish-alpha-release.yml`.
 - No branch divergence or local modifications were found. No build, APK installation, uninstall, or app-data clearing was performed during this sync check. The ONN installation and app data were left untouched.
 
+## Guide return behavior clarification — January 1, 2027
+
+When returning from live TV to the guide, preserve the watched/selected channel, but do **not** freeze or restore the guide timeline to the time when the user originally entered that channel. The guide timeline must remain current and show the programs airing now, even after a long viewing session (for example, 1, 2, or 12 hours). Do not show the schedule from hours earlier merely because the user stayed on the same channel. This is distinct from restoring a stale guide selection after opening Settings: preserve the relevant channel/navigation context while keeping the timeline aligned with the current time.
+
 ## January 1 ONN test: live recording workflow passed
 
 The user tested the replacement ExoPlayer gear-menu Player Options on the ONN and confirmed this complete sequence:
@@ -67,7 +71,7 @@ The user tested the feature implementation with the local build before the versi
 - Revisit placing Record/Stop in the bottom controls when remote OK reveals them; long-press is another option. Do not reintroduce a floating overlay or hijack GUIDE MENU.
 - Later recording management: safe Delete for completed recordings, validated Export/download, clearer in-progress/finalizing/ready state, and library refresh after finalization.
 - Keep live current-airing recording separate from future and series scheduling.
-- Preserve cached guide startup, logos, 30-minute guide navigation, guide position, sidebar labels, aspect ratio, and speed/audio options.
+- Preserve cached guide startup, logos, 30-minute guide navigation, sidebar labels, aspect ratio, and speed/audio options. On return from live TV, retain the selected channel but keep the guide timeline current; never restore the time from when live viewing began after a long session.
 - Monitor KHOU live stutter and the earlier one-time audio-after-force-close observation; gather evidence before changing playback behavior.
 - Keep Wi-Fi keep-alive review on the test checklist; verify the intended value before changing it.
 
