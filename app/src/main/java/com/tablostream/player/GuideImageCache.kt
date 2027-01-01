@@ -32,23 +32,38 @@ internal class GuideImageCache(context: Context) {
     fun bitmap(url: String): Bitmap? = if (url.isBlank()) null else memory.get(cacheKey(url))
 
     fun prefetch(urls: Collection<String>, onChanged: () -> Unit) {
-        urls.asSequence().filter(String::isNotBlank).distinct().forEach { request(it, onChanged) }
+        val candidates = urls.asSequence().filter(String::isNotBlank).distinct().toList()
+        DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_PREFETCH",
+            "urlCount=${candidates.size} blankOrMissing=${urls.size - candidates.size}")
+        candidates.forEach { request(it, onChanged) }
     }
 
     fun request(url: String, onChanged: () -> Unit = {}) {
-        if (url.isBlank() || !url.startsWith("https://", ignoreCase = true)) return
+        if (url.isBlank()) return
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_URL_REJECTED",
+                "reason=non_https host=${runCatching { URL(url).host }.getOrDefault("unknown")}")
+            return
+        }
         val key = cacheKey(url)
         if (memory.get(key) != null || !pending.add(key)) return
         io.execute {
             try {
                 val file = File(directory, "$key.img")
-                val bitmap = if (file.isFile && file.length() in 1L..MAX_IMAGE_BYTES) {
-                    BitmapFactory.decodeFile(file.absolutePath) ?: fetchAndStore(url, file)
-                } else fetchAndStore(url, file)
+                val cachedBitmap = if (file.isFile && file.length() in 1L..MAX_IMAGE_BYTES)
+                    BitmapFactory.decodeFile(file.absolutePath) else null
+                if (file.isFile && cachedBitmap == null) {
+                    DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_DISK_CACHE_INVALID",
+                        "host=${URL(url).host} bytes=${file.length()}")
+                    file.delete()
+                }
+                val bitmap = cachedBitmap ?: fetchAndStore(url, file)
                 if (bitmap != null) {
                     memory.put(key, bitmap)
                     pruneCache()
-                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_AVAILABLE", "source=local_cache_or_download")
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_AVAILABLE",
+                        "source=${if (cachedBitmap != null) "disk_cache" else "download"} host=${URL(url).host} " +
+                            "width=${bitmap.width} height=${bitmap.height}")
                     main.post { onChanged() }
                 }
             } catch (e: Exception) {
@@ -61,8 +76,17 @@ internal class GuideImageCache(context: Context) {
 
     private fun fetchAndStore(url: String, destination: File): Bitmap? {
         val data = download(url) ?: return null
-        if (data.isEmpty() || data.size.toLong() > MAX_IMAGE_BYTES) return null
-        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return null
+        if (data.isEmpty() || data.size.toLong() > MAX_IMAGE_BYTES) {
+            DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_INVALID_SIZE",
+                "host=${URL(url).host} bytes=${data.size}")
+            return null
+        }
+        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size)
+        if (decoded == null) {
+            DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_DECODE_FAILED",
+                "host=${URL(url).host} bytes=${data.size} signature=${data.take(8).joinToString("") { "%02x".format(it) }}")
+            return null
+        }
         val temporary = File(directory, "${destination.name}.${Thread.currentThread().id}.tmp")
         try {
             temporary.writeBytes(data)
@@ -93,14 +117,23 @@ internal class GuideImageCache(context: Context) {
                     if (!next.protocol.equals("https", true) || next.userInfo != null) return null
                     val fromHost = current.host.lowercase()
                     val toHost = next.host.lowercase()
-                    if (fromHost != toHost && toHost != "lighthousetv-cdn.ewscloud.com" &&
-                        toHost != "nuvy.tmsimg.com") return null
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_REDIRECT",
+                        "fromHost=$fromHost toHost=$toHost")
                     current = next
                     continue
                 }
-                if (status != HttpURLConnection.HTTP_OK) return null
+                if (status != HttpURLConnection.HTTP_OK) {
+                    DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_HTTP_FAILED",
+                        "host=${current.host} status=$status")
+                    return null
+                }
                 val contentType = connection.contentType.orEmpty().substringBefore(';').trim()
-                if (!contentType.startsWith("image/") || connection.contentLengthLong > MAX_IMAGE_BYTES) return null
+                if ((!contentType.startsWith("image/") && contentType != "application/octet-stream") ||
+                    connection.contentLengthLong > MAX_IMAGE_BYTES) {
+                    DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_CONTENT_REJECTED",
+                        "host=${current.host} contentType=$contentType contentLength=${connection.contentLengthLong}")
+                    return null
+                }
                 val output = ByteArrayOutputStream()
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(8192)
