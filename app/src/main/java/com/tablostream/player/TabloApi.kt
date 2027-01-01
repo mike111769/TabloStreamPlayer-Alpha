@@ -232,21 +232,41 @@ class TabloApi(private val context: Context) {
     }
 
     private fun preferredChannelLogo(info: JSONObject): String {
-        val logos = info.optJSONArray("logos") ?: JSONArray()
+        fun secureUrl(value: String): String {
+            val candidate = value.trim().takeIf { it.isNotBlank() && !it.equals("null", true) } ?: return ""
+            val https = when {
+                candidate.startsWith("//") -> "https:$candidate"
+                candidate.startsWith("http://", true) -> "https://" + candidate.substringAfter("://")
+                candidate.startsWith("https://", true) -> candidate
+                else -> ""
+            }
+            return https.takeIf { runCatching { java.net.URL(it).host.isNotBlank() }.getOrDefault(false) }.orEmpty()
+        }
         val byKind = HashMap<String, String>()
-        for (index in 0 until logos.length()) {
-            val item = logos.optJSONObject(index) ?: continue
-            val kind = item.optString("kind")
-            val url = item.optString("url")
-            if (kind.isNotBlank() && url.startsWith("https://", ignoreCase = true)) {
-                byKind[kind] = url
+        val logos = info.optJSONArray("logos")
+        if (logos != null) {
+            for (index in 0 until logos.length()) {
+                val item = logos.optJSONObject(index) ?: continue
+                val kind = item.optString("kind")
+                val url = secureUrl(item.optString("url"))
+                if (kind.isNotBlank() && url.isNotBlank()) byKind[kind] = url
+            }
+        } else {
+            val logoObject = info.optJSONObject("logos")
+            if (logoObject != null) {
+                for (kind in listOf("originalLarge", "lightLarge", "darkLarge")) {
+                    val url = secureUrl(logoObject.optString(kind))
+                    if (url.isNotBlank()) byKind[kind] = url
+                }
             }
         }
         return byKind["originalLarge"]
             ?: byKind["lightLarge"]
             ?: byKind["darkLarge"]
-            ?: info.optString("logo_url").takeIf { it.startsWith("https://", ignoreCase = true) }
-            .orEmpty()
+            ?: secureUrl(info.optString("logo_url")).takeIf(String::isNotBlank)
+            ?: secureUrl(info.optString("logoUrl")).takeIf(String::isNotBlank)
+            ?: secureUrl(info.optString("logo")).takeIf(String::isNotBlank)
+            ?: ""
     }
 
     /**
