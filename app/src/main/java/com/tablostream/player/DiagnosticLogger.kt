@@ -1,87 +1,110 @@
 package com.tablostream.player
 
-import android.content.Context
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Central diagnostic logger for Tablo Signal Toolbox.
+ * Structured JSONL diagnostic logger.
  *
- * Writes to Android logcat and a private, rotating log file.
- * Sensitive credentials, tokens, headers and URLs are redacted.
+ * Logcat writes are immediate; persistent writes are queued to a dedicated daemon thread so
+ * playback callbacks never wait for disk I/O. A barrier allows exports/crash handling to flush
+ * everything already queued. Files stay private to the app and rotate within a bounded footprint.
  */
 object DiagnosticLogger {
-
     private const val LOG_DIRECTORY = "diagnostics"
-    private const val LOG_FILENAME = "diagnostics.log"
-    private const val MAX_LOG_BYTES = 2L * 1024L * 1024L
-    private const val ROTATED_LOG_COUNT = 3
+    private const val LOG_FILENAME = "diagnostics.jsonl"
+    private const val MAX_LOG_BYTES = 4L * 1024L * 1024L
+    private const val ROTATED_LOG_COUNT = 5
+    private const val QUEUE_CAPACITY = 8192
+
+    private sealed interface QueueItem
+    private data class Entry(val line: String) : QueueItem
+    private data class Barrier(val latch: CountDownLatch) : QueueItem
 
     private val lock = Any()
+    private val queue = ArrayBlockingQueue<QueueItem>(QUEUE_CAPACITY)
+    private val sequence = AtomicLong(0L)
+    private val droppedEntries = AtomicLong(0L)
+    private val timestampFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
 
-    @Volatile
-    private var logFile: File? = null
+    @Volatile private var logFile: File? = null
+    @Volatile private var initialized = false
+    @Volatile private var crashHandlerInstalled = false
+    @Volatile private var writerStarted = false
+    @Volatile private var sessionId: String = "uninitialized"
 
-    @Volatile
-    private var initialized = false
-
-    @Volatile
-    private var crashHandlerInstalled = false
-
-    @Volatile
-    private var sessionId: String = "uninitialized"
-
-    fun initialize(context: Context) {
+    fun initialize(context: android.content.Context) {
         synchronized(lock) {
             if (initialized) return
-
             try {
                 val directory = File(context.applicationContext.filesDir, LOG_DIRECTORY)
                 if (!directory.exists() && !directory.mkdirs()) {
                     throw IllegalStateException("Could not create diagnostics directory")
                 }
-
                 logFile = File(directory, LOG_FILENAME)
                 initialized = true
+                startWriter()
             } catch (e: Exception) {
-                Log.e("TabloSignalToolbox", "Could not initialize persistent diagnostics", e)
+                Log.e("TabloStreamPlayer", "Could not initialize persistent diagnostics", e)
                 return
             }
         }
+        log("LOGGER", "INITIALIZED", "format=jsonl rotationMiB=4 backups=5 async=true")
+    }
 
-        log(
-            "LOGGER",
-            "INITIALIZED",
-            "Persistent diagnostic logging started. File=${LOG_DIRECTORY}/$LOG_FILENAME"
-        )
+    private fun startWriter() {
+        if (writerStarted) return
+        writerStarted = true
+        Thread({
+            while (true) {
+                try {
+                    when (val item = queue.take()) {
+                        is Entry -> appendToFile(item.line)
+                        is Barrier -> item.latch.countDown()
+                    }
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@Thread
+                } catch (e: Exception) {
+                    Log.e("TabloStreamPlayer", "Persistent diagnostic writer failed", e)
+                }
+            }
+        }, "TabloDiagnosticWriter").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun installCrashHandler() {
         synchronized(lock) {
             if (crashHandlerInstalled) return
-
             val previous = Thread.getDefaultUncaughtExceptionHandler()
-
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-                DiagnosticLogger.error(
-                    "CRASH",
-                    "Uncaught exception on thread ${thread.name}",
-                    error
-                )
-
+                DiagnosticLogger.error("CRASH", "UNCAUGHT_EXCEPTION thread=${thread.name}", error)
+                flush(1200L)
                 previous?.uncaughtException(thread, error)
             }
-
             crashHandlerInstalled = true
         }
-
-        log("CRASH", "HANDLER_INSTALLED", "Uncaught exception logging enabled.")
+        log("CRASH", "HANDLER_INSTALLED", "uncaught exception logging enabled")
     }
 
     fun beginSession(): String {
@@ -94,7 +117,7 @@ object DiagnosticLogger {
         val current = logFile ?: return emptyList()
         return (0..ROTATED_LOG_COUNT).map { index ->
             if (index == 0) current else File(current.parentFile, "$LOG_FILENAME.$index")
-        }.filter(File::exists)
+        }.filter(File::isFile)
     }
 
     fun persistentLogPath(): String = logFile?.absolutePath ?: "files/$LOG_DIRECTORY/$LOG_FILENAME"
@@ -111,6 +134,19 @@ object DiagnosticLogger {
         write("E", component, event, "", throwable)
     }
 
+    /** Waits for all earlier entries to reach the log file; safe to call from export/background work. */
+    fun flush(timeoutMs: Long = 2000L): Boolean {
+        if (!initialized || !writerStarted) return true
+        val latch = CountDownLatch(1)
+        return try {
+            if (!queue.offer(Barrier(latch), timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)) return false
+            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     private fun write(
         level: String,
         component: String,
@@ -118,132 +154,105 @@ object DiagnosticLogger {
         detail: String,
         throwable: Throwable?
     ) {
-        val timestamp = SimpleDateFormat(
-            "yyyy-MM-dd HH:mm:ss.SSS",
-            Locale.US
-        ).format(Date())
+        val wallTimestamp = timestampFormat.get().format(Date())
+        val safeEvent = redact(event)
+        val safeDetail = redact(detail)
+        val stack = throwable?.stackTraceToString()?.let(::redact).orEmpty()
+        val throwableMessage = throwable?.message.orEmpty().let(::redact)
+        val eventSequence = sequence.incrementAndGet()
+        val droppedBefore = droppedEntries.getAndSet(0L)
 
-        val message = buildString {
-            append(event)
-
-            if (detail.isNotBlank()) {
-                append(" | ")
-                append(detail)
-            }
-
+        val line = JSONObject().apply {
+            put("sequence", eventSequence)
+            put("wallTimeUtc", wallTimestamp)
+            put("elapsedRealtimeNanos", SystemClock.elapsedRealtimeNanos())
+            put("processId", Process.myPid())
+            put("appSessionId", sessionId)
+            put("thread", Thread.currentThread().name)
+            put("level", level)
+            put("component", component)
+            put("event", safeEvent)
+            put("detail", safeDetail)
+            if (droppedBefore > 0L) put("priorPersistentQueueDrops", droppedBefore)
             if (throwable != null) {
-                append(" | ")
-                append(throwable.javaClass.name)
-                append(": ")
-                append(throwable.message.orEmpty())
-                append("\n")
-                append(throwable.stackTraceToString())
+                put("exceptionType", throwable.javaClass.name)
+                put("exceptionMessage", throwableMessage)
+                put("stackTrace", stack)
             }
-        }
+        }.toString() + "\n"
 
-        val safeMessage = redact(message)
-        val tag = "TSB_${component.uppercase(Locale.US).take(15)}"
-        val consoleMessage = "$timestamp session=$sessionId $component: $safeMessage"
-
+        val tag = "TSP_${component.uppercase(Locale.US).take(18)}"
+        val consoleMessage = "$wallTimestamp session=$sessionId $safeEvent" +
+            if (safeDetail.isBlank()) "" else " | $safeDetail"
         when (level) {
-            "E" -> Log.e(tag, consoleMessage)
-            "W" -> Log.w(tag, consoleMessage)
+            "E" -> Log.e(tag, consoleMessage, throwable)
+            "W" -> Log.w(tag, consoleMessage, throwable)
             else -> Log.i(tag, consoleMessage)
         }
 
-        appendToFile("$consoleMessage\n")
+        if (initialized && writerStarted && !queue.offer(Entry(line))) {
+            droppedEntries.incrementAndGet()
+            Log.w("TabloStreamPlayer", "Persistent diagnostic queue full; one event omitted")
+        }
     }
 
     private fun appendToFile(line: String) {
-        synchronized(lock) {
-            val target = logFile ?: return
-
-            try {
+        val target = logFile ?: return
+        try {
+            synchronized(lock) {
                 rotateIfNecessary(target)
-
                 FileOutputStream(target, true).use { output ->
                     output.write(line.toByteArray(Charsets.UTF_8))
                     output.flush()
+                    output.fd.sync()
                 }
-            } catch (e: Exception) {
-                Log.e("TabloSignalToolbox", "Failed to write diagnostic log", e)
             }
+        } catch (e: Exception) {
+            Log.e("TabloStreamPlayer", "Failed to persist diagnostic event", e)
         }
     }
 
     private fun rotateIfNecessary(file: File) {
         if (!file.exists() || file.length() < MAX_LOG_BYTES) return
-
-        val oldest = File(file.parentFile, "$LOG_FILENAME.$ROTATED_LOG_COUNT")
-        oldest.delete()
-
+        File(file.parentFile, "$LOG_FILENAME.$ROTATED_LOG_COUNT").delete()
         for (index in ROTATED_LOG_COUNT - 1 downTo 1) {
             val source = File(file.parentFile, "$LOG_FILENAME.$index")
             val destination = File(file.parentFile, "$LOG_FILENAME.${index + 1}")
-
             if (source.exists() && !source.renameTo(destination)) {
-                Log.w("TabloSignalToolbox", "Could not rotate ${source.name}")
+                Log.w("TabloStreamPlayer", "Could not rotate ${source.name}")
             }
         }
-
         val firstBackup = File(file.parentFile, "$LOG_FILENAME.1")
-        if (!file.renameTo(firstBackup)) {
-            Log.w("TabloSignalToolbox", "Could not rotate current diagnostic log")
-        }
+        if (!file.renameTo(firstBackup)) Log.w("TabloStreamPlayer", "Could not rotate current diagnostic log")
     }
 
-    /**
-     * Describes an endpoint without exposing query strings or sensitive path tokens.
-     */
     fun safeEndpoint(address: String): String {
         return try {
             val url = URL(address)
             var path = url.path
-
             path = Regex("(?i)(/player/sessions/)[^/]+")
                 .replace(path) { "${it.groupValues[1]}[REDACTED]" }
-
             path = Regex("(?i)(/api/v2/account/)[^/]+(/guide/)")
                 .replace(path) { "${it.groupValues[1]}[REDACTED]${it.groupValues[2]}" }
-
             val port = if (url.port >= 0) ":${url.port}" else ""
             val query = if (url.query.isNullOrEmpty()) "" else "?[REDACTED]"
-
             "host=${url.host}$port path=$path$query"
         } catch (_: Exception) {
             "[ENDPOINT REDACTED]"
         }
     }
 
-    /**
-     * Redacts URLs and common credential/token fields from arbitrary log messages.
-     */
     private fun redact(input: String): String {
         var result = input
-
-        result = Regex(
-            """https?://[^\s"'<>]+""",
-            RegexOption.IGNORE_CASE
-        ).replace(result, "[URL REDACTED]")
-
+        result = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            .replace(result, "[URL REDACTED]")
         result = Regex(
             """(?i)(["']?\b(?:authorization|lighthouse|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|session[_-]?(?:token|id)|watch[_-]?token|account[_-]?token|token)\b["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)"""
-        ).replace(result) {
-            "${it.groupValues[1]}[REDACTED]"
-        }
-
-        // Tablo can echo a watch-session UUID under a generic JSON `details` field.
-        // Keep the error code and description intact while masking only that opaque value.
+        ).replace(result) { "${it.groupValues[1]}[REDACTED]" }
+        result = Regex("""(?i)\bBearer\s+[^\s,;]+""").replace(result, "Bearer [REDACTED]")
         result = Regex(
             """(?i)(["']details["']\s*:\s*["'])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(["'])"""
-        ).replace(result) {
-            "${it.groupValues[1]}[SESSION ID REDACTED]${it.groupValues[3]}"
-        }
-
-        result = Regex(
-            """(?i)\bBearer\s+[^\s,;]+"""
-        ).replace(result, "Bearer [REDACTED]")
-
+        ).replace(result) { "${it.groupValues[1]}[SESSION ID REDACTED]${it.groupValues[3]}" }
         return result
     }
 }
