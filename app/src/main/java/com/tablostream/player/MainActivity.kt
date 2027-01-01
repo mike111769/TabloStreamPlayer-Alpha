@@ -434,9 +434,7 @@ class MainActivity : Activity() {
         }
         card.addView(login, LinearLayout.LayoutParams(-1, dp(58)))
         val cardWidth = minOf(dp(680), (resources.displayMetrics.widthPixels - dp(40)).coerceAtLeast(dp(280)))
-        card.layoutParams = ScrollView.LayoutParams(cardWidth, -2).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
+        card.layoutParams = FrameLayout.LayoutParams(cardWidth, -2, Gravity.CENTER_HORIZONTAL)
         scroll.addView(card)
         setContentView(scroll)
         email.requestFocus()
