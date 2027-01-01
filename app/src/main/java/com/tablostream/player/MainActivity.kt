@@ -1150,7 +1150,7 @@ class MainActivity : Activity() {
                     "playbackSession=$playbackSession channelId=${channel.identifier} state=$stateName " +
                         "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
                         "suppressionReason=${exo.playbackSuppressionReason} positionMs=${exo.currentPosition} " +
-                        "bufferedPositionMs=${exo.bufferedPosition}"),
+                        "bufferedPositionMs=${exo.bufferedPosition}")
                 header.text = when (playbackState) {
                     Player.STATE_BUFFERING -> "${channel.displayName}   •   BUFFERING"
                     Player.STATE_READY -> "${channel.displayName}   •   MEDIA3 LIVE"
@@ -1267,12 +1267,12 @@ class MainActivity : Activity() {
         var audioUnderrunCount = 0L
         var videoFrameOffsetTotalUs = 0L
         var videoFrameOffsetSamples = 0L
-        var videoDecoderCounters: androidx.media3.decoder.DecoderCounters? = null
-        var audioDecoderCounters: androidx.media3.decoder.DecoderCounters? = null
+        var videoDecoderCounters: androidx.media3.exoplayer.DecoderCounters? = null
+        var audioDecoderCounters: androidx.media3.exoplayer.DecoderCounters? = null
         exo.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioEnabled(
                 eventTime: AnalyticsListener.EventTime,
-                decoderCounters: androidx.media3.decoder.DecoderCounters
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters
             ) {
                 audioDecoderCounters = decoderCounters
                 DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_ENABLED",
@@ -1281,7 +1281,7 @@ class MainActivity : Activity() {
 
             override fun onAudioDisabled(
                 eventTime: AnalyticsListener.EventTime,
-                decoderCounters: androidx.media3.decoder.DecoderCounters
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters
             ) {
                 audioDecoderCounters = null
                 DiagnosticLogger.log("MEDIA3_AUDIO", "AUDIO_RENDERER_DISABLED",
@@ -1324,7 +1324,7 @@ class MainActivity : Activity() {
 
             override fun onVideoEnabled(
                 eventTime: AnalyticsListener.EventTime,
-                decoderCounters: androidx.media3.decoder.DecoderCounters
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters
             ) {
                 videoDecoderCounters = decoderCounters
                 DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_ENABLED",
@@ -1333,7 +1333,7 @@ class MainActivity : Activity() {
 
             override fun onVideoDisabled(
                 eventTime: AnalyticsListener.EventTime,
-                decoderCounters: androidx.media3.decoder.DecoderCounters
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters
             ) {
                 videoDecoderCounters = null
                 DiagnosticLogger.log("MEDIA3", "VIDEO_RENDERER_DISABLED",
