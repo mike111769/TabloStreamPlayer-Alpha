@@ -234,13 +234,17 @@ class TabloApi(private val context: Context) {
     private fun preferredChannelLogo(info: JSONObject): String {
         fun secureUrl(value: String): String {
             val candidate = value.trim().takeIf { it.isNotBlank() && !it.equals("null", true) } ?: return ""
-            val https = when {
+            val resolved = when {
                 candidate.startsWith("//") -> "https:$candidate"
-                candidate.startsWith("http://", true) -> "https://" + candidate.substringAfter("://")
-                candidate.startsWith("https://", true) -> candidate
+                candidate.startsWith("http://", true) || candidate.startsWith("https://", true) -> candidate
                 else -> ""
             }
-            return https.takeIf { runCatching { java.net.URL(it).host.isNotBlank() }.getOrDefault(false) }.orEmpty()
+            return resolved.takeIf {
+                runCatching {
+                    val parsed = java.net.URL(it)
+                    parsed.host.isNotBlank() && parsed.protocol.lowercase() in setOf("http", "https")
+                }.getOrDefault(false)
+            }.orEmpty()
         }
         val byKind = HashMap<String, String>()
         val logos = info.optJSONArray("logos")
