@@ -246,16 +246,12 @@ internal class EpgGuideView(context: Context) : View(context) {
                     canvas.clipRect(textLeft, cell.top + dp(3f), textRight, cell.bottom - dp(3f))
                     val titleBaseline = cell.top + rowHeight * 0.34f
                     canvas.drawText(ellipsize(airing.title, textWidth, titlePaint), textLeft, titleBaseline, titlePaint)
-                    if (rowHeight >= dp(76f) && textWidth > dp(100f)) {
-                        val secondary = airing.subtitle.ifBlank { airing.description }
-                        if (secondary.isNotBlank()) {
-                            canvas.drawText(ellipsize(secondary, textWidth, subtitlePaint),
-                                textLeft, titleBaseline + subtitlePaint.textSize * 1.18f, subtitlePaint)
-                        }
-                        val time = "${compactTimeFormat.format(Date(airing.startMs))}–${compactTimeFormat.format(Date(airing.endMs))}"
-                        canvas.drawText(time, textLeft,
-                            cell.bottom - dp(8f), timePaint)
-                    } else if (textWidth > dp(110f)) {
+                    val secondary = airing.subtitle.ifBlank { airing.description }
+                    if (secondary.isNotBlank() && textWidth > dp(100f)) {
+                        canvas.drawText(ellipsize(secondary, textWidth, subtitlePaint),
+                            textLeft, titleBaseline + subtitlePaint.textSize * 1.18f, subtitlePaint)
+                    }
+                    if (textWidth > dp(110f)) {
                         val time = "${compactTimeFormat.format(Date(airing.startMs))}–${compactTimeFormat.format(Date(airing.endMs))}"
                         canvas.drawText(time, textLeft, cell.bottom - dp(6f), timePaint)
                     }
@@ -280,11 +276,8 @@ internal class EpgGuideView(context: Context) : View(context) {
 
         val nowX = leftWidth + ((now - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
         if (nowX in leftWidth..right) {
-            canvas.drawLine(nowX, headerHeight, nowX, min(height.toFloat(), headerHeight + count * rowHeight), nowPaint)
-            canvas.drawRoundRect(nowX - dp(24f), dp(3f), nowX + dp(24f),
-                headerHeight - dp(4f), dp(6f), dp(6f), nowPaint)
-            val nowLabel = Paint(headerTextPaint).apply { textSize = max(dp(12f), width * 0.0062f); typeface = Typeface.DEFAULT_BOLD }
-            canvas.drawText("NOW", nowX - dp(16f), headerHeight * 0.62f, nowLabel)
+            // A small marker on the time ruler only; never draw a full-height NOW stripe.
+            canvas.drawLine(nowX, dp(2f), nowX, headerHeight - dp(2f), nowPaint)
         }
     }
 
