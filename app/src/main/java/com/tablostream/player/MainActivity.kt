@@ -465,10 +465,8 @@ class MainActivity : Activity() {
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (event.isLongPress) {
-                        openSidebar()
-                        return true
-                    }
+                    openSidebar()
+                    return true
                 }
             }
         }
@@ -480,13 +478,13 @@ class MainActivity : Activity() {
         val root = guideView?.parent as? FrameLayout ?: return
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(22), dp(18), dp(16))
+            setPadding(dp(14), dp(16), dp(12), dp(12))
             setBackgroundColor(0xf018252f.toInt())
             elevation = dp(16).toFloat()
         }
         panel.addView(TextView(this).apply {
             text = "TabloStream Player"
-            textSize = 25f
+            textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(dp(8), dp(4), dp(8), dp(20))
@@ -495,7 +493,7 @@ class MainActivity : Activity() {
         val recordingsOption = sidebarButton("Watch Recorded Video") { showRecordingsScreen() }
         panel.addView(settingsOption)
         panel.addView(recordingsOption)
-        val params = FrameLayout.LayoutParams(dp(390), -1, Gravity.START)
+        val params = FrameLayout.LayoutParams(dp(240), -1, Gravity.START)
         root.addView(panel, params)
         sidebarPanel = panel
         currentScreen = Screen.SIDEBAR
@@ -505,7 +503,8 @@ class MainActivity : Activity() {
 
     private fun sidebarButton(label: String, action: () -> Unit): Button = Button(this).apply {
         text = label
-        textSize = 21f
+        textSize = 16f
+        minHeight = dp(52)
         isFocusable = true
         setOnClickListener { action() }
     }
@@ -1284,10 +1283,10 @@ class MainActivity : Activity() {
         val videoFrame = FrameLayout(this)
         videoFrame.addView(view, FrameLayout.LayoutParams(-1, -1))
         val clock = TextView(this).apply {
-            textSize = 27f
+            textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
-            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             setBackgroundColor(0xb9000000.toInt())
             visibility = View.GONE
         }
