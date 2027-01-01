@@ -193,7 +193,7 @@ class GuideScheduleCache(context: Context) {
                 start,
                 duration,
                 title,
-                normalizeGuideText(item.optString("subtitle")),
+                normalizeGuideSubtitle(item.optString("subtitle")),
                 normalizeGuideText(item.optString("description"))
             )
         }
