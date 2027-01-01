@@ -15,6 +15,15 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+internal data class PreparedGuideData(
+    val channels: List<OtaChannel>,
+    val airings: List<ProgramAiring>,
+    val airingsByChannel: Map<String, List<ProgramAiring>>,
+    val matchedAirings: Int,
+    val scheduleStartMs: Long,
+    val scheduleEndMs: Long
+)
+
 /**
  * Full-width, remote-first EPG. Its channel column and logo dimensions follow TabloView TV's guide,
  * without copying its left navigation rail. The complete cached schedule stays in memory while
@@ -29,6 +38,8 @@ internal class EpgGuideView(context: Context) : View(context) {
     private var channels: List<OtaChannel> = emptyList()
     private var airings: List<ProgramAiring> = emptyList()
     private var airingsByChannel: Map<String, List<ProgramAiring>> = emptyMap()
+    private var scheduleStartMs: Long = Long.MAX_VALUE
+    private var scheduleEndMs: Long = Long.MIN_VALUE
     private var firstVisibleRow = 0
     private var selectedRow = 0
     private var selectedTimeMs = System.currentTimeMillis()
@@ -98,14 +109,14 @@ internal class EpgGuideView(context: Context) : View(context) {
         setBackgroundColor(backgroundPaint.color)
     }
 
-    fun submit(channels: List<OtaChannel>, airings: List<ProgramAiring>) {
-        this.channels = channels
-        this.airings = airings.sortedBy(ProgramAiring::startMs)
-        airingsByChannel = this.airings.groupBy(ProgramAiring::channelId)
-        val channelIds = channels.mapTo(HashSet(), OtaChannel::identifier)
-        val matched = airings.count { it.channelId in channelIds }
+    fun submitPrepared(prepared: PreparedGuideData) {
+        channels = prepared.channels
+        airings = prepared.airings
+        airingsByChannel = prepared.airingsByChannel
+        scheduleStartMs = prepared.scheduleStartMs
+        scheduleEndMs = prepared.scheduleEndMs
         DiagnosticLogger.log("GUIDE", "GRID_DATA_SUBMITTED",
-            "channels=${channels.size} airings=${airings.size} channelMatchedAirings=$matched")
+            "channels=${channels.size} airings=${airings.size} channelMatchedAirings=${prepared.matchedAirings}")
 
         rowHeight = max(dp(58f), width * ROW_HEIGHT_FRACTION)
         leftWidth = width * CHANNEL_COLUMN_FRACTION
@@ -336,10 +347,11 @@ internal class EpgGuideView(context: Context) : View(context) {
         airingsByChannel[channelId].orEmpty().firstOrNull { timeMs >= it.startMs && timeMs < it.endMs }
 
     private fun clampToCachedSchedule(candidate: Long): Long {
-        if (airings.isEmpty()) return candidate.coerceAtLeast(0L)
-        val first = airings.first().startMs
-        val last = airings.maxOf(ProgramAiring::endMs).coerceAtLeast(first)
-        return candidate.coerceIn(first, last.coerceAtLeast(first + 1L) - 1L)
+        if (scheduleStartMs == Long.MAX_VALUE || scheduleEndMs == Long.MIN_VALUE) {
+            return candidate.coerceAtLeast(0L)
+        }
+        val last = scheduleEndMs.coerceAtLeast(scheduleStartMs + 1L) - 1L
+        return candidate.coerceIn(scheduleStartMs, last)
     }
 
     private fun notifySelectedProgram() {
@@ -357,7 +369,7 @@ internal class EpgGuideView(context: Context) : View(context) {
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                val firstAvailableTime = airings.minOfOrNull(ProgramAiring::startMs) ?: Long.MIN_VALUE
+                val firstAvailableTime = scheduleStartMs
                 if (selectedTimeMs <= firstAvailableTime) {
                     onOpenSidebar?.invoke()
                 } else {
@@ -396,6 +408,30 @@ internal class EpgGuideView(context: Context) : View(context) {
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     companion object {
+        fun prepare(channels: List<OtaChannel>, airings: List<ProgramAiring>): PreparedGuideData {
+            val sortedAirings = airings.sortedBy(ProgramAiring::startMs)
+            val byChannel = sortedAirings.groupBy(ProgramAiring::channelId)
+            val channelIds = channels.mapTo(HashSet(), OtaChannel::identifier)
+            val matched = sortedAirings.count { it.channelId in channelIds }
+            return PreparedGuideData(
+                channels = channels,
+                airings = sortedAirings,
+                airingsByChannel = byChannel,
+                matchedAirings = matched,
+                scheduleStartMs = sortedAirings.firstOrNull()?.startMs ?: Long.MAX_VALUE,
+                scheduleEndMs = sortedAirings.maxOfOrNull(ProgramAiring::endMs) ?: Long.MIN_VALUE
+            )
+        }
+
+        fun emptyPrepared(): PreparedGuideData = PreparedGuideData(
+            channels = emptyList(),
+            airings = emptyList(),
+            airingsByChannel = emptyMap(),
+            matchedAirings = 0,
+            scheduleStartMs = Long.MAX_VALUE,
+            scheduleEndMs = Long.MIN_VALUE
+        )
+
         private const val HOUR_MS = 60L * 60L * 1000L
         private const val HALF_HOUR_MS = 30L * 60L * 1000L
         private const val PAGE_HOURS = 6L
