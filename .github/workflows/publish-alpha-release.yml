@@ -1,0 +1,40 @@
+name: Publish Alpha APK Release
+
+on:
+  push:
+    paths:
+      - ".github/workflows/publish-alpha-release.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Alpha repository
+        uses: actions/checkout@v4
+
+      - name: Verify the two archived APKs
+        shell: bash
+        run: |
+          test -s assets/tablo-stream-player-alpha.1.apk
+          test -s assets/tablo-stream-player-alpha.2.apk
+          echo "APK files present:"
+          ls -lh assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
+          sha256sum assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
+
+      - name: Publish GitHub Release with downloadable APK assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: alpha-apk-archive
+          name: Alpha APK Archive
+          target_commitish: main
+          generate_release_notes: true
+          body: |
+            Archived Alpha APK builds imported unchanged from the original TabloStreamPlayer repository.
+
+            These are existing published builds, not new builds.
+          files: |
+            assets/tablo-stream-player-alpha.1.apk
+            assets/tablo-stream-player-alpha.2.apk
