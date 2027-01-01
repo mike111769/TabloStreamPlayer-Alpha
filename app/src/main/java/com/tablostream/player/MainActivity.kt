@@ -898,6 +898,15 @@ class MainActivity : Activity() {
             status.text = "A guide refresh is already in progress."
             return
         }
+        // Replace the credential form with a clear progress state so a slow cloud
+        // device-selection request never looks like a frozen sign-in screen.
+        email.visibility = View.GONE
+        password.visibility = View.GONE
+        login.visibility = View.GONE
+        status.text = "Signing in to Tablo…"
+        status.textSize = 20f
+        status.setTextColor(0xfff2f4f8.toInt())
+        status.setPadding(0, dp(24), 0, dp(24))
         busy(true, "Signing in to Tablo…")
         worker.execute {
             try {
@@ -907,11 +916,20 @@ class MainActivity : Activity() {
                         signInGuideStepText?.text = "✓   2. Verifying your saved guide…"
                     }
                 }
+                runOnUiThread {
+                    status.text = "Connected to Tablo · checking your saved guide…"
+                    signInGuideStepText?.text = "✓   2. Connected to Tablo · verifying guide…"
+                }
                 restoreOfflineCaches()
                 var syncResult: GuideSyncResult? = null
                 var guideError: Exception? = null
                 try {
-                    syncResult = checkGuideCacheAgainstServerOnWorker("after_sign_in")
+                    syncResult = checkGuideCacheAgainstServerOnWorker("after_sign_in") { message ->
+                        runOnUiThread {
+                            status.text = message
+                            signInGuideStepText?.text = "…   2. $message"
+                        }
+                    }
                 } catch (e: Exception) {
                     guideError = e
                     DiagnosticLogger.warn("GUIDE", "POST_LOGIN_GUIDE_CHECK_FAILED_CACHE_RETAINED", "", e)
@@ -1029,7 +1047,10 @@ class MainActivity : Activity() {
      * The local snapshot has its own MD5 integrity check; last_update is compared before
      * deciding whether the complete guide needs to be downloaded again.
      */
-    private fun checkGuideCacheAgainstServerOnWorker(reason: String): GuideSyncResult {
+    private fun checkGuideCacheAgainstServerOnWorker(
+        reason: String,
+        onProgress: ((String) -> Unit)? = null
+    ): GuideSyncResult {
         api.validateConnection()
         val serverStatus = api.guideStatus()
         if (serverStatus.has("guide_seeded") && !serverStatus.optBoolean("guide_seeded")) {
@@ -1075,6 +1096,7 @@ class MainActivity : Activity() {
             "reason=$reason cachePresent=${cached != null} cachedRevisionPresent=${cached?.serverGuideLastUpdate?.isNotBlank() == true} " +
                 "serverRevisionPresent=${serverRevision.isNotBlank()} " +
                 "revisionMatches=${cached != null && serverRevision.isNotBlank() && cached.serverGuideLastUpdate == serverRevision}")
+        onProgress?.invoke("Downloading the Guide…")
         val downloaded = refreshGuideOnWorker(serverRevision)
         return GuideSyncResult(downloaded, true,
             "Guide updated from Tablo and saved locally · ${downloaded.channels.size} channels · ${downloaded.airings.size} listings")
