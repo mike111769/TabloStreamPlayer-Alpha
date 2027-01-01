@@ -16,8 +16,9 @@ class OfflineRecordingCache(context: Context) {
     @Synchronized
     fun read(identity: GuideCacheIdentity): OfflineRecordingSnapshot? {
         return try {
-        if (!file.isFile || file.length() !in 1L..MAX_CACHE_BYTES) return null
-        val root = atomicFile.openRead().bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+        val cachedBytes = atomicFile.openRead().use { it.readBytes() }
+        if (cachedBytes.size.toLong() !in 1L..MAX_CACHE_BYTES) return null
+        val root = JSONObject(String(cachedBytes, Charsets.UTF_8))
         if (root.optInt("schema") != SCHEMA_VERSION ||
             !root.optBoolean("complete", false) ||
             root.optString("identity") != identity.fingerprint()) return null
