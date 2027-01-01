@@ -519,19 +519,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showPlayerMenu() {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Player menu")
-            .setItems(arrayOf("Record")) { _, which ->
-                if (which == 0) confirmCurrentProgramRecording()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-        DiagnosticLogger.log("UI", "PLAYER_MENU_OPENED",
-            "liveChannel=${playingChannel != null}")
-    }
-
-    private fun confirmCurrentProgramRecording() {
+    private fun recordCurrentProgramFromPlayer() {
         val channel = playingChannel
         if (channel == null) {
             Toast.makeText(
@@ -561,15 +549,7 @@ class MainActivity : Activity() {
             return
         }
 
-        val endText = java.text.DateFormat.getTimeInstance(
-            java.text.DateFormat.SHORT
-        ).format(Date(airing.endMs))
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Record current program?")
-            .setMessage("${channel.displayName}\n${airing.title}\nOn air now · ends $endText")
-            .setPositiveButton("Record") { _, _ -> scheduleCurrentProgram(airing, channel) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        scheduleCurrentProgram(airing, channel)
     }
 
     private fun scheduleCurrentProgram(airing: ProgramAiring, channel: OtaChannel) {
@@ -845,15 +825,6 @@ class MainActivity : Activity() {
     private enum class Screen { SIGN_IN, GUIDE, SIDEBAR, SETTINGS, RECORDINGS, SCHEDULED, PLAYER }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.action == android.view.KeyEvent.ACTION_DOWN && currentScreen == Screen.PLAYER) {
-            when (event.keyCode) {
-                android.view.KeyEvent.KEYCODE_MENU,
-                android.view.KeyEvent.KEYCODE_SETTINGS -> {
-                    showPlayerMenu()
-                    return true
-                }
-            }
-        }
         if (event.action == android.view.KeyEvent.ACTION_DOWN && currentScreen == Screen.GUIDE) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -894,8 +865,8 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(4), dp(8), dp(20))
         })
         val settingsOption = sidebarButton("Settings") { showSettingsScreen() }
-        val recordingsOption = sidebarButton("Watch Recorded Video") { showRecordingsScreen() }
-        val scheduledOption = sidebarButton("Scheduled Recordings") { showScheduledRecordingsScreen() }
+        val recordingsOption = sidebarButton("Tablo Recordings") { showRecordingsScreen() }
+        val scheduledOption = sidebarButton("Future Recordings") { showScheduledRecordingsScreen() }
         panel.addView(settingsOption)
         panel.addView(recordingsOption)
         panel.addView(scheduledOption)
@@ -2029,16 +2000,17 @@ class MainActivity : Activity() {
         videoFrame.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(22), dp(24), 0)
         })
-        val menuButton = Button(this).apply {
-            text = "MENU"
+        val recordButton = Button(this).apply {
+            text = "RECORD"
             textSize = 13f
-            minWidth = dp(84)
+            minWidth = dp(100)
             minHeight = dp(44)
             isFocusable = true
-            contentDescription = "Player menu"
-            setOnClickListener { showPlayerMenu() }
+            contentDescription = "Record current live program"
+            visibility = if (playingChannel != null) View.VISIBLE else View.GONE
+            setOnClickListener { recordCurrentProgramFromPlayer() }
         }
-        videoFrame.addView(menuButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+        videoFrame.addView(recordButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             setMargins(dp(24), dp(18), 0, 0)
         })
         root.addView(videoFrame, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -2046,7 +2018,7 @@ class MainActivity : Activity() {
 
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             clock.visibility = visibility
-            menuButton.visibility = visibility
+            recordButton.visibility = if (playingChannel != null) visibility else View.GONE
             if (visibility == View.VISIBLE) startPlaybackClock(playbackSession) else stopPlaybackClock()
         })
         (view.videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
