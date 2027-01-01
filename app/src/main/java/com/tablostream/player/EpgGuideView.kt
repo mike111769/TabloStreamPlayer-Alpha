@@ -377,42 +377,6 @@ internal class EpgGuideView(context: Context) : View(context) {
     private fun airingAt(channelId: String, timeMs: Long): ProgramAiring? =
         airingsByChannel[channelId].orEmpty().firstOrNull { timeMs >= it.startMs && timeMs < it.endMs }
 
-    /**
-     * Move focus between adjacent program tiles on the selected channel.
-     * Program durations are variable; a two-hour airing is still one step.
-     */
-    private fun moveProgram(direction: Int, currentHourBoundaryMs: Long? = null) {
-        if (direction == 0) return
-        val channel = selectedChannel() ?: return
-        val rowAirings = airingsByChannel[channel.identifier].orEmpty()
-        val currentAiring = airingAt(channel.identifier, selectedTimeMs)
-        val target = if (direction > 0) {
-            if (currentAiring != null) {
-                rowAirings.firstOrNull { it.startMs >= currentAiring.endMs }
-            } else {
-                rowAirings.firstOrNull { it.startMs > selectedTimeMs }
-            }
-        } else {
-            if (currentAiring != null) {
-                rowAirings.lastOrNull { it.endMs <= currentAiring.startMs }
-            } else {
-                rowAirings.lastOrNull { it.endMs <= selectedTimeMs }
-            }
-        } ?: return
-
-        var targetTime = target.startMs
-        // Do not jump over the current-hour sidebar boundary when the preceding
-        // program starts earlier than that boundary.
-        if (direction < 0 && currentHourBoundaryMs != null &&
-            selectedTimeMs > currentHourBoundaryMs && targetTime < currentHourBoundaryMs
-        ) {
-            targetTime = currentHourBoundaryMs
-        }
-        selectedTimeMs = clampToCachedSchedule(targetTime)
-        notifySelectedProgram()
-        invalidate()
-    }
-
     private fun clampToCachedSchedule(candidate: Long): Long {
         if (scheduleStartMs == Long.MAX_VALUE || scheduleEndMs == Long.MIN_VALUE) {
             return candidate.coerceAtLeast(0L)
@@ -434,18 +398,20 @@ internal class EpgGuideView(context: Context) : View(context) {
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(-1); return true }
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> { moveProgram(1); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                // The sidebar is anchored to the current clock hour. Until that
-                // boundary is reached, LEFT selects the preceding program tile,
-                // regardless of the tile's actual duration.
+                // The sidebar is anchored to the top of the current clock hour.
+                // While browsing future time, LEFT continues moving backward in
+                // 30-minute increments until that boundary is reached.
                 val currentHourStart = floor(
                     System.currentTimeMillis().toDouble() / HOUR_MS
                 ).toLong() * HOUR_MS
                 if (timelineStartMs() <= currentHourStart) {
                     onOpenSidebar?.invoke()
                 } else {
-                    moveProgram(-1, currentHourStart)
+                    selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS)
+                    notifySelectedProgram()
+                    invalidate()
                 }
                 return true
             }
