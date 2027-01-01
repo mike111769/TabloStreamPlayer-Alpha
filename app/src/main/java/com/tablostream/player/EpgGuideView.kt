@@ -1,9 +1,11 @@
 package com.tablostream.player
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.KeyEvent
 import android.view.View
 import java.text.SimpleDateFormat
@@ -13,19 +15,27 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** Canvas-rendered guide: only visible channel/program cells are drawn. */
+/**
+ * Full-width, remote-first EPG. Its channel column and logo dimensions follow TabloView TV's guide,
+ * without copying its left navigation rail. The complete cached schedule stays in memory while
+ * pages are navigated, so guide browsing never needs a network request.
+ */
 internal class EpgGuideView(context: Context) : View(context) {
     var onSelectedChannel: ((OtaChannel) -> Unit)? = null
+    var onSelectedProgramChanged: ((OtaChannel, ProgramAiring?) -> Unit)? = null
+
+    private val imageCache = GuideImageCache(context)
     private var channels: List<OtaChannel> = emptyList()
     private var airings: List<ProgramAiring> = emptyList()
     private var airingsByChannel: Map<String, List<ProgramAiring>> = emptyMap()
     private var firstVisibleRow = 0
     private var selectedRow = 0
-    private var timelineStartMs = alignedTimelineStart(System.currentTimeMillis())
-    private var rowHeight = dp(54f)
-    private var leftWidth = dp(200f)
-    private var headerHeight = dp(48f)
-    private var pixelsPerHour = dp(180f)
+    private var selectedTimeMs = System.currentTimeMillis()
+    private var rowHeight = dp(70f)
+    private var leftWidth = dp(220f)
+    private var headerHeight = dp(52f)
+    private var pixelsPerHour = dp(300f)
+    private var lastNotifiedProgramPath: String? = null
 
     private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff101820.toInt() }
     private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff1b2b37.toInt() }
@@ -33,7 +43,7 @@ internal class EpgGuideView(context: Context) : View(context) {
     private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff315a72.toInt() }
     private val altCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff3e5260.toInt() }
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xfff0b23c.toInt()
+        color = 0xffffc04b.toInt()
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
     }
@@ -45,20 +55,38 @@ internal class EpgGuideView(context: Context) : View(context) {
         color = 0xffff4e55.toInt()
         strokeWidth = dp(3f)
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xfff5f7f8.toInt()
-        textSize = dp(14f)
+        textSize = dp(25f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
-    private val smallTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffc2d0d9.toInt()
-        textSize = dp(11f)
+    private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xffd0dbe2.toInt()
+        textSize = dp(19f)
+    }
+    private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xffb8c7d1.toInt()
+        textSize = dp(18f)
     }
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xffffffff.toInt()
-        textSize = dp(17f)
-        typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD)
+        textSize = dp(25f)
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
     }
-    private val timeFormat = SimpleDateFormat("h:mm a", Locale.US)
+    private val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xffe9eef2.toInt()
+        textSize = dp(20f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    private val logoFallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xffe9eef2.toInt()
+        textSize = dp(17f)
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xffffbd4a.toInt() }
+    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private val compactTimeFormat = SimpleDateFormat("h:mma", Locale.getDefault())
 
     init {
         isFocusable = true
@@ -68,33 +96,41 @@ internal class EpgGuideView(context: Context) : View(context) {
 
     fun submit(channels: List<OtaChannel>, airings: List<ProgramAiring>) {
         this.channels = channels
-        this.airings = airings
-        airingsByChannel = airings.groupBy(ProgramAiring::channelId)
+        this.airings = airings.sortedBy(ProgramAiring::startMs)
+        airingsByChannel = this.airings.groupBy(ProgramAiring::channelId)
         val channelIds = channels.mapTo(HashSet(), OtaChannel::identifier)
         val matched = airings.count { it.channelId in channelIds }
-        DiagnosticLogger.log(
-            "GUIDE",
-            "GRID_DATA_SUBMITTED",
-            "channels=${channels.size} airings=${airings.size} channelMatchedAirings=$matched"
-        )
-        firstVisibleRow = firstVisibleRow.coerceAtMost(max(0, channels.size - 1))
-        selectedRow = selectedRow.coerceIn(0, max(0, channels.size - 1))
+        DiagnosticLogger.log("GUIDE", "GRID_DATA_SUBMITTED",
+            "channels=${channels.size} airings=${airings.size} channelMatchedAirings=$matched")
+
+        rowHeight = max(dp(70f), width * ROW_HEIGHT_FRACTION)
+        leftWidth = width * CHANNEL_COLUMN_FRACTION
+        headerHeight = max(dp(42f), width * HEADER_HEIGHT_FRACTION)
+        pixelsPerHour = max(dp(260f), width * PIXELS_PER_HOUR_FRACTION)
+
+        firstVisibleRow = firstVisibleRow.coerceIn(0, max(0, channels.size - visibleRows()))
+        selectedRow = selectedRow.coerceIn(0, max(0, channels.lastIndex))
+        if (channels.isNotEmpty()) selectedTimeMs = selectedTimeMs.coerceAtLeast(0L)
+        lastNotifiedProgramPath = null
+        imageCache.prefetch(channels.map(OtaChannel::logoUrl)) { postInvalidate() }
+        notifySelectedProgram()
         invalidate()
     }
 
     fun moveChannelPage(direction: Int) {
         if (channels.isEmpty()) return
         val pageSize = visibleRows()
-        firstVisibleRow = (firstVisibleRow + direction * pageSize).coerceIn(
-            0,
-            max(0, channels.size - pageSize)
-        )
+        firstVisibleRow = (firstVisibleRow + direction * pageSize).coerceIn(0, max(0, channels.size - pageSize))
         selectedRow = firstVisibleRow
+        notifySelectedProgram()
         invalidate()
     }
 
+    /** Move the visible six-hour window without discarding the complete in-memory schedule. */
     fun moveTime(direction: Int) {
-        timelineStartMs += direction * HOUR_MS
+        if (direction == 0) return
+        selectedTimeMs += direction * PAGE_HOURS * HOUR_MS
+        notifySelectedProgram()
         invalidate()
     }
 
@@ -107,8 +143,12 @@ internal class EpgGuideView(context: Context) : View(context) {
         if (selectedRow >= firstVisibleRow + visibleRows()) {
             firstVisibleRow = selectedRow - visibleRows() + 1
         }
+        notifySelectedProgram()
         invalidate()
     }
+
+    fun selectedProgram(): ProgramAiring? =
+        selectedChannel()?.let { channel -> airingAt(channel.identifier, selectedTimeMs) }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -117,8 +157,21 @@ internal class EpgGuideView(context: Context) : View(context) {
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
         if (width > 0 && height > 0) {
-            DiagnosticLogger.log("GUIDE", "GRID_VIEWPORT", "widthPx=$width heightPx=$height density=${resources.displayMetrics.density}")
+            leftWidth = width * CHANNEL_COLUMN_FRACTION
+            rowHeight = max(dp(70f), width * ROW_HEIGHT_FRACTION)
+            headerHeight = max(dp(42f), width * HEADER_HEIGHT_FRACTION)
+            pixelsPerHour = max(dp(260f), width * PIXELS_PER_HOUR_FRACTION)
+            titlePaint.textSize = max(dp(19f), width * TITLE_TEXT_FRACTION)
+            subtitlePaint.textSize = max(dp(15f), width * SUBTITLE_TEXT_FRACTION)
+            timePaint.textSize = max(dp(14f), width * TIME_TEXT_FRACTION)
+            numberPaint.textSize = max(dp(19f), width * NUMBER_TEXT_FRACTION)
+            headerTextPaint.textSize = max(dp(15f), width * HEADER_TEXT_FRACTION)
+            logoFallbackPaint.textSize = max(dp(13f), width * LOGO_TEXT_FRACTION)
+            DiagnosticLogger.log("GUIDE", "GRID_VIEWPORT",
+                "widthPx=$width heightPx=$height density=${resources.displayMetrics.density} " +
+                    "rowHeightPx=$rowHeight channelColumnPx=$leftWidth logoTargetPx=${width * LOGO_IMAGE_WIDTH_FRACTION}")
         }
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -126,12 +179,11 @@ internal class EpgGuideView(context: Context) : View(context) {
         canvas.drawColor(backgroundPaint.color)
         drawTimeScale(canvas)
         if (channels.isEmpty()) {
-            drawCentered(canvas, "Sign in or load the Tablo guide from Settings", height / 2f)
+            drawCentered(canvas, "Sign in to Tablo or restore the saved guide", height / 2f)
             return
         }
-        if (airings.isEmpty()) {
-            drawCentered(canvas, "Waiting for the Tablo program schedule", height / 2f)
-        }
+        if (airings.isEmpty()) drawCentered(canvas, "No cached program listings are available", height / 2f)
+
         val count = visibleRows()
         val now = System.currentTimeMillis()
         val right = width.toFloat()
@@ -144,57 +196,149 @@ internal class EpgGuideView(context: Context) : View(context) {
             canvas.drawRect(leftWidth, top, right, bottom, backgroundPaint)
             canvas.drawLine(0f, bottom, right, bottom, separatorPaint)
 
-            val num = if (channel.major > 0) "${channel.major}.${channel.minor}" else "—"
-            val baseline = top + rowHeight * 0.64f
-            canvas.drawText(num, dp(10f), baseline, numberPaint)
-            val stationX = dp(64f)
-            canvas.drawText(
-                ellipsize(channel.callSign, leftWidth - stationX - dp(8f)),
-                stationX,
-                baseline,
-                textPaint
-            )
+            val number = if (channel.major > 0) "${channel.major}.${channel.minor}" else "—"
+            val baseline = top + rowHeight * 0.58f
+            canvas.drawText(number, width * 0.006f, baseline, numberPaint)
+            drawChannelLogo(canvas, channel, top)
 
             val rowAirings = airingsByChannel[channel.identifier].orEmpty()
+            var visibleCells = 0
             rowAirings.forEachIndexed { airingIndex, airing ->
-                if (airing.endMs <= timelineStartMs || airing.startMs >= timelineEndMs()) return@forEachIndexed
-                val x1 = leftWidth + ((airing.startMs - timelineStartMs).toFloat() / HOUR_MS) * pixelsPerHour
-                val x2 = leftWidth + ((airing.endMs - timelineStartMs).toFloat() / HOUR_MS) * pixelsPerHour
-                val cell = RectF(max(leftWidth, x1) + dp(2f), top + dp(4f), min(right, x2) - dp(2f), bottom - dp(4f))
-                if (cell.width() <= dp(8f)) return@forEachIndexed
+                if (airing.endMs <= timelineStartMs() || airing.startMs >= timelineEndMs()) return@forEachIndexed
+                val x1 = leftWidth + ((airing.startMs - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
+                val x2 = leftWidth + ((airing.endMs - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
+                val cell = RectF(max(leftWidth, x1) + dp(2f), top + dp(4f),
+                    min(right, x2) - dp(2f), bottom - dp(4f))
+                if (cell.width() <= dp(18f)) return@forEachIndexed
+                visibleCells++
+                val isSelected = channelIndex == selectedRow &&
+                    selectedTimeMs >= airing.startMs && selectedTimeMs < airing.endMs
                 val paint = if (airingIndex % 2 == 0) cellPaint else altCellPaint
                 canvas.drawRoundRect(cell, dp(5f), dp(5f), paint)
-                if (channelIndex == selectedRow) canvas.drawRoundRect(cell, dp(5f), dp(5f), selectedPaint)
-                val available = cell.width() - dp(12f)
-                if (available > dp(52f)) {
+                if (isSelected) canvas.drawRoundRect(cell, dp(5f), dp(5f), selectedPaint)
+
+                val textLeft = cell.left + dp(10f)
+                val textRight = cell.right - dp(8f)
+                val textWidth = textRight - textLeft
+                if (textWidth > dp(48f)) {
                     canvas.save()
-                    canvas.clipRect(cell.left + dp(6f), cell.top, cell.right - dp(4f), cell.bottom)
-                    val titleAndTime = "${airing.title} ${compactTime(airing.startMs)}-${compactTime(airing.endMs)}"
-                    val label = if (available > dp(138f)) titleAndTime else airing.title
-                    canvas.drawText(ellipsize(label, available), cell.left + dp(8f), top + baselineOffset(), textPaint)
+                    canvas.clipRect(textLeft, cell.top + dp(3f), textRight, cell.bottom - dp(3f))
+                    val titleBaseline = cell.top + rowHeight * 0.34f
+                    canvas.drawText(ellipsize(airing.title, textWidth, titlePaint), textLeft, titleBaseline, titlePaint)
+                    if (rowHeight >= dp(76f) && textWidth > dp(100f)) {
+                        val secondary = airing.subtitle.ifBlank { airing.description }
+                        if (secondary.isNotBlank()) {
+                            canvas.drawText(ellipsize(secondary, textWidth, subtitlePaint),
+                                textLeft, titleBaseline + subtitlePaint.textSize * 1.18f, subtitlePaint)
+                        }
+                        val time = "${compactTimeFormat.format(Date(airing.startMs))}–${compactTimeFormat.format(Date(airing.endMs))}"
+                        canvas.drawText(time, textLeft,
+                            cell.bottom - dp(8f), timePaint)
+                    } else if (textWidth > dp(110f)) {
+                        val time = "${compactTimeFormat.format(Date(airing.startMs))}–${compactTimeFormat.format(Date(airing.endMs))}"
+                        canvas.drawText(time, textLeft, cell.bottom - dp(6f), timePaint)
+                    }
                     canvas.restore()
                 }
+                if (airing.startMs <= now && now < airing.endMs) {
+                    val progress = ((now - airing.startMs).toFloat() / airing.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    canvas.drawRect(cell.left, cell.bottom - dp(3f),
+                        cell.left + cell.width() * progress, cell.bottom, progressPaint)
+                }
+            }
+            if (visibleCells == 0) {
+                val noListings = RectF(leftWidth + dp(2f), top + dp(4f), right - dp(2f), bottom - dp(4f))
+                canvas.drawRoundRect(noListings, dp(5f), dp(5f), altCellPaint)
+                canvas.drawText("No listings", noListings.left + dp(10f),
+                    noListings.centerY() + subtitlePaint.textSize * 0.35f, subtitlePaint)
             }
             if (channelIndex == selectedRow) {
                 canvas.drawRect(dp(1f), top + dp(1f), leftWidth - dp(2f), bottom - dp(1f), selectedPaint)
             }
         }
 
-        val nowX = leftWidth + ((now - timelineStartMs).toFloat() / HOUR_MS) * pixelsPerHour
+        val nowX = leftWidth + ((now - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
         if (nowX in leftWidth..right) {
             canvas.drawLine(nowX, headerHeight, nowX, min(height.toFloat(), headerHeight + count * rowHeight), nowPaint)
-            canvas.drawRoundRect(nowX - dp(24f), dp(3f), nowX + dp(24f), headerHeight - dp(4f), dp(6f), dp(6f), nowPaint)
-            val nowLabelPaint = Paint(textPaint).apply { textSize = dp(12f); typeface = android.graphics.Typeface.DEFAULT_BOLD }
-            canvas.drawText("NOW", nowX - dp(16f), dp(27f), nowLabelPaint)
+            canvas.drawRoundRect(nowX - dp(24f), dp(3f), nowX + dp(24f),
+                headerHeight - dp(4f), dp(6f), dp(6f), nowPaint)
+            val nowLabel = Paint(headerTextPaint).apply { textSize = max(dp(12f), width * 0.0062f); typeface = Typeface.DEFAULT_BOLD }
+            canvas.drawText("NOW", nowX - dp(16f), headerHeight * 0.62f, nowLabel)
         }
+    }
+
+    private fun drawChannelLogo(canvas: Canvas, channel: OtaChannel, top: Float) {
+        val numberWidth = width * CHANNEL_NUMBER_FRACTION
+        val gap = width * CHANNEL_GAP_FRACTION
+        val logoWidth = width * LOGO_BOX_WIDTH_FRACTION
+        val logoHeight = width * LOGO_BOX_HEIGHT_FRACTION
+        val left = numberWidth + gap
+        val rect = RectF(left, top + (rowHeight - logoHeight) / 2f, left + logoWidth,
+            top + (rowHeight + logoHeight) / 2f)
+        canvas.drawRoundRect(rect, dp(5f), dp(5f), logoBackgroundPaint)
+        val bitmap = imageCache.bitmap(channel.logoUrl)
+        if (bitmap != null && !bitmap.isRecycled) {
+            val maxWidth = width * LOGO_IMAGE_WIDTH_FRACTION
+            val maxHeight = width * LOGO_IMAGE_HEIGHT_FRACTION
+            val scale = min(maxWidth / bitmap.width, maxHeight / bitmap.height)
+            val drawWidth = bitmap.width * scale
+            val drawHeight = bitmap.height * scale
+            val dst = RectF(rect.centerX() - drawWidth / 2f, rect.centerY() - drawHeight / 2f,
+                rect.centerX() + drawWidth / 2f, rect.centerY() + drawHeight / 2f)
+            canvas.drawBitmap(bitmap, null, dst, bitmapPaint)
+        } else {
+            val label = channel.callSign.take(10)
+            canvas.drawText(label, rect.centerX(), rect.centerY() + logoFallbackPaint.textSize * 0.34f, logoFallbackPaint)
+            if (channel.logoUrl.isNotBlank()) imageCache.request(channel.logoUrl) { postInvalidate() }
+        }
+    }
+
+    private val logoBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff263744.toInt() }
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private fun drawTimeScale(canvas: Canvas) {
+        canvas.drawRect(0f, 0f, width.toFloat(), headerHeight, headerPaint)
+        canvas.drawRect(0f, 0f, leftWidth, headerHeight, channelPaint)
+        canvas.drawText("CHANNEL", width * 0.008f, headerHeight * 0.64f, headerTextPaint)
+        val firstHalfHour = floor(timelineStartMs().toDouble() / HALF_HOUR_MS).toLong() * HALF_HOUR_MS
+        var time = firstHalfHour
+        while (time < timelineEndMs()) {
+            val x = leftWidth + ((time - timelineStartMs()).toFloat() / HOUR_MS) * pixelsPerHour
+            if (x >= leftWidth && x < width) {
+                canvas.drawLine(x, 0f, x, height.toFloat(), separatorPaint)
+                canvas.drawText(timeFormat.format(Date(time)), x + dp(7f),
+                    headerHeight * 0.64f, headerTextPaint)
+            }
+            time += HALF_HOUR_MS
+        }
+        val date = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(timelineStartMs()))
+        canvas.drawText(date, width * 0.008f, headerHeight * 0.88f, timePaint)
+    }
+
+    private fun timelineStartMs(): Long =
+        floor(selectedTimeMs.toDouble() / HALF_HOUR_MS).toLong() * HALF_HOUR_MS
+
+    private fun timelineEndMs(): Long =
+        timelineStartMs() + ((width - leftWidth) / pixelsPerHour * HOUR_MS).toLong()
+
+    private fun airingAt(channelId: String, timeMs: Long): ProgramAiring? =
+        airingsByChannel[channelId].orEmpty().firstOrNull { timeMs >= it.startMs && timeMs < it.endMs }
+
+    private fun notifySelectedProgram() {
+        val channel = selectedChannel() ?: return
+        val airing = airingAt(channel.identifier, selectedTimeMs)
+        if (airing?.path == lastNotifiedProgramPath) return
+        lastNotifiedProgramPath = airing?.path
+        onSelectedProgramChanged?.invoke(channel, airing)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> { selectChannel(-1); return true }
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN,
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveTime(1); return true }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs += HALF_HOUR_MS; notifySelectedProgram(); invalidate(); return true }
+            KeyEvent.KEYCODE_DPAD_LEFT -> { selectedTimeMs -= HALF_HOUR_MS; notifySelectedProgram(); invalidate(); return true }
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveTime(1); return true }
             KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_MEDIA_REWIND -> { moveTime(-1); return true }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 selectedChannel()?.let { onSelectedChannel?.invoke(it) }
@@ -204,42 +348,17 @@ internal class EpgGuideView(context: Context) : View(context) {
         return super.onKeyDown(keyCode, event)
     }
 
-    private fun drawTimeScale(canvas: Canvas) {
-        canvas.drawRect(0f, 0f, width.toFloat(), headerHeight, headerPaint)
-        canvas.drawRect(0f, 0f, leftWidth, headerHeight, channelPaint)
-        canvas.drawText("CHANNEL", dp(14f), headerHeight / 2f + dp(6f), smallTextPaint)
-        val firstHour = floor(timelineStartMs.toDouble() / HOUR_MS).toLong() * HOUR_MS
-        var time = firstHour
-        while (time < timelineEndMs()) {
-            val x = leftWidth + ((time - timelineStartMs).toFloat() / HOUR_MS) * pixelsPerHour
-            if (x >= leftWidth && x < width) {
-                canvas.drawLine(x, 0f, x, height.toFloat(), separatorPaint)
-                canvas.drawText(timeFormat.format(Date(time)), x + dp(8f), headerHeight / 2f + dp(6f), textPaint)
-            }
-            time += HOUR_MS
-        }
-    }
-
-    private fun timelineEndMs(): Long = timelineStartMs + ((width - leftWidth) / pixelsPerHour * HOUR_MS).toLong()
     private fun visibleRows(): Int = max(1, floor((height - headerHeight) / rowHeight).toInt())
 
-    private fun compactTime(timeMs: Long): String =
-        timeFormat.format(Date(timeMs)).replace(" ", "").lowercase(Locale.US)
-
-    private fun baselineOffset(): Float = rowHeight * 0.64f
-
-    private fun ellipsize(value: String, maxWidth: Float): String {
-        if (textPaint.measureText(value) <= maxWidth) return value
+    private fun ellipsize(value: String, maxWidth: Float, paint: Paint): String {
+        if (paint.measureText(value) <= maxWidth) return value
         var result = value
-        while (result.isNotEmpty() && textPaint.measureText("$result…") > maxWidth) result = result.dropLast(1)
+        while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) result = result.dropLast(1)
         return if (result.isEmpty()) "" else "$result…"
     }
 
-    private fun ellipsize(value: String, maxChars: Int): String =
-        if (value.length <= maxChars) value else value.take(maxChars - 1) + "…"
-
     private fun drawCentered(canvas: Canvas, message: String, y: Float) {
-        val paint = Paint(textPaint).apply { textAlign = Paint.Align.CENTER }
+        val paint = Paint(headerTextPaint).apply { textAlign = Paint.Align.CENTER }
         canvas.drawText(message, width / 2f, y, paint)
     }
 
@@ -247,7 +366,23 @@ internal class EpgGuideView(context: Context) : View(context) {
 
     companion object {
         private const val HOUR_MS = 60L * 60L * 1000L
-        private fun alignedTimelineStart(now: Long): Long =
-            floor(now.toDouble() / HOUR_MS).toLong() * HOUR_MS
+        private const val HALF_HOUR_MS = 30L * 60L * 1000L
+        private const val PAGE_HOURS = 6L
+        private const val ROW_HEIGHT_FRACTION = 0.062f
+        private const val CHANNEL_COLUMN_FRACTION = 0.12f
+        private const val CHANNEL_NUMBER_FRACTION = 0.042f
+        private const val CHANNEL_GAP_FRACTION = 0.003f
+        private const val LOGO_BOX_WIDTH_FRACTION = 0.066f
+        private const val LOGO_BOX_HEIGHT_FRACTION = 0.037f
+        private const val LOGO_IMAGE_WIDTH_FRACTION = 0.056f
+        private const val LOGO_IMAGE_HEIGHT_FRACTION = 0.030f
+        private const val HEADER_HEIGHT_FRACTION = 0.030f
+        private const val PIXELS_PER_HOUR_FRACTION = 0.30f
+        private const val TITLE_TEXT_FRACTION = 0.013f
+        private const val SUBTITLE_TEXT_FRACTION = 0.0105f
+        private const val TIME_TEXT_FRACTION = 0.0095f
+        private const val NUMBER_TEXT_FRACTION = 0.013f
+        private const val HEADER_TEXT_FRACTION = 0.0105f
+        private const val LOGO_TEXT_FRACTION = 0.0085f
     }
 }
