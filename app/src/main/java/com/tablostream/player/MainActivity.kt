@@ -1110,17 +1110,14 @@ class MainActivity : Activity() {
         val localUrls = channels.count { it.logoUrl.isNotBlank() }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val active = connectivity.activeNetwork
-        val validatedInternet = active?.let(connectivity::getNetworkCapabilities)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val capabilities = active?.let(connectivity::getNetworkCapabilities)
+        val internetAdvertised = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val validatedInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_METADATA_AUDIT",
             "channels=${channels.size} localUrls=$localUrls localMissing=${channels.size - localUrls} " +
-                "validatedInternet=$validatedInternet")
-        if (!validatedInternet) {
-            DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_SKIPPED",
-                "reason=no_validated_internet channels=${channelIds.size}")
-            return channels
-        }
-
+                "internetAdvertised=$internetAdvertised validatedInternet=$validatedInternet")
+        DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_LOOKUP_ATTEMPTED",
+            "channels=${channelIds.size} validatedInternet=$validatedInternet gate=disabled")
         val cloudLogos = try {
             api.fetchCloudChannelLogos(channelIds)
         } catch (e: Exception) {
