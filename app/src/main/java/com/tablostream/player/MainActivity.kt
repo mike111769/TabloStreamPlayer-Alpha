@@ -270,8 +270,11 @@ class MainActivity : Activity() {
         guideInfoText?.text = if (airing == null) {
             "${channel.displayName}  ·  No listing at this time"
         } else {
-            "${channel.displayName}  ·  ${airing.title}" +
-                (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "")
+            val secondary = normalizeGuideText(airing.subtitle).ifBlank {
+                normalizeGuideText(airing.description)
+            }
+            "${channel.displayName}  ·  ${normalizeGuideText(airing.title)}" +
+                (secondary.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "")
         }
     }
 
