@@ -29,11 +29,15 @@ class OfflineRecordingCache(context: Context) {
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: return null
             val path = item.optString("path")
-            val title = item.optString("title")
+            val title = normalizeGuideText(item.optString("title"))
             if (path.isBlank() || title.isBlank()) return null
-            recordings += TabloRecording(path, title, item.optString("subtitle"), item.optString("description"),
+            recordings += TabloRecording(
+                path, title, normalizeGuideText(item.optString("subtitle")),
+                normalizeGuideText(item.optString("description")),
                 item.optLong("recordedAtMs", 0L), item.optLong("durationMs", 0L),
-                item.optString("channelName"), item.optString("episodeInfo"), item.optBoolean("ready", false))
+                normalizeGuideText(item.optString("channelName")),
+                normalizeGuideText(item.optString("episodeInfo")), item.optBoolean("ready", false)
+            )
         }
         OfflineRecordingSnapshot(recordings, savedAt)
     } catch (e: Exception) {
@@ -46,8 +50,17 @@ class OfflineRecordingCache(context: Context) {
     fun write(identity: GuideCacheIdentity, recordings: List<TabloRecording>, savedAtMs: Long) {
         require(savedAtMs > 0L)
         require(recordings.map(TabloRecording::path).distinct().size == recordings.size)
+        val normalizedRecordings = recordings.map { recording ->
+            recording.copy(
+                title = normalizeGuideText(recording.title),
+                subtitle = normalizeGuideText(recording.subtitle),
+                description = normalizeGuideText(recording.description),
+                channelName = normalizeGuideText(recording.channelName),
+                episodeInfo = normalizeGuideText(recording.episodeInfo)
+            )
+        }
         val array = JSONArray()
-        recordings.forEach { recording ->
+        normalizedRecordings.forEach { recording ->
             array.put(JSONObject()
                 .put("path", recording.path).put("title", recording.title).put("subtitle", recording.subtitle)
                 .put("description", recording.description).put("recordedAtMs", recording.recordedAtMs)
@@ -56,7 +69,7 @@ class OfflineRecordingCache(context: Context) {
         }
         val bytes = JSONObject()
             .put("schema", SCHEMA_VERSION).put("complete", true).put("identity", identity.fingerprint())
-            .put("savedAtMs", savedAtMs).put("recordingCount", recordings.size).put("recordings", array)
+            .put("savedAtMs", savedAtMs).put("recordingCount", normalizedRecordings.size).put("recordings", array)
             .toString().toByteArray(Charsets.UTF_8)
         require(bytes.size.toLong() <= MAX_CACHE_BYTES) { "Recording metadata cache is too large." }
         val output = atomicFile.startWrite()
