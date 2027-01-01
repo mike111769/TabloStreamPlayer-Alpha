@@ -5,11 +5,13 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 data class OfflineGuideSnapshot(
     val channels: List<OtaChannel>,
     val airings: List<ProgramAiring>,
-    val savedAtMs: Long
+    val savedAtMs: Long,
+    val serverGuideLastUpdate: String
 )
 
 /**
@@ -61,7 +63,17 @@ class OfflineGuideStore(context: Context) {
                 item.optString("subtitle"), item.optString("description"))
         }
         if (airings.map(ProgramAiring::path).distinct().size != airings.size) return null
-        OfflineGuideSnapshot(channels, airings, savedAt)
+        val expectedMd5 = root.optString("contentMd5")
+        val actualMd5 = guideMd5(identity, channels, airings)
+        if (expectedMd5.isBlank() || !expectedMd5.equals(actualMd5, ignoreCase = true)) {
+            DiagnosticLogger.warn("OFFLINE_CACHE", "GUIDE_CACHE_MD5_MISMATCH",
+                "expectedPresent=${expectedMd5.isNotBlank()} channels=${channels.size} airings=${airings.size}")
+            return null
+        }
+        DiagnosticLogger.log("OFFLINE_CACHE", "GUIDE_CACHE_MD5_VERIFIED",
+            "channels=${channels.size} airings=${airings.size}")
+        OfflineGuideSnapshot(channels, airings, savedAt,
+            root.optString("serverGuideLastUpdate"))
     } catch (e: Exception) {
         DiagnosticLogger.warn("OFFLINE_CACHE", "GUIDE_CACHE_READ_FAILED", "cache=offline-guide-v2", e)
         null
@@ -69,7 +81,13 @@ class OfflineGuideStore(context: Context) {
     }
 
     @Synchronized
-    fun write(identity: GuideCacheIdentity, channels: List<OtaChannel>, airings: List<ProgramAiring>, savedAtMs: Long) {
+    fun write(
+        identity: GuideCacheIdentity,
+        channels: List<OtaChannel>,
+        airings: List<ProgramAiring>,
+        savedAtMs: Long,
+        serverGuideLastUpdate: String = ""
+    ) {
         require(savedAtMs > 0L)
         require(channels.isNotEmpty() && airings.isNotEmpty()) {
             "Refusing to replace the offline guide with an empty snapshot."
@@ -99,10 +117,12 @@ class OfflineGuideStore(context: Context) {
                 .put("durationMs", airing.durationMs).put("title", airing.title)
                 .put("subtitle", airing.subtitle).put("description", airing.description))
         }
+        val contentMd5 = guideMd5(identity, channels, airings)
         val bytes = JSONObject()
             .put("schema", SCHEMA_VERSION).put("complete", true).put("identity", identity.fingerprint())
-            .put("savedAtMs", savedAtMs).put("channelCount", channels.size).put("airingCount", airings.size)
-            .put("channels", channelArray).put("airings", airingArray)
+            .put("savedAtMs", savedAtMs).put("serverGuideLastUpdate", serverGuideLastUpdate)
+            .put("channelCount", channels.size).put("airingCount", airings.size)
+            .put("contentMd5", contentMd5).put("channels", channelArray).put("airings", airingArray)
             .toString().toByteArray(Charsets.UTF_8)
         require(bytes.size.toLong() <= MAX_CACHE_BYTES) {
             "Complete guide snapshot exceeds the cache size limit."
@@ -122,8 +142,37 @@ class OfflineGuideStore(context: Context) {
         }
     }
 
+    private fun guideMd5(
+        identity: GuideCacheIdentity,
+        channels: List<OtaChannel>,
+        airings: List<ProgramAiring>
+    ): String {
+        val digest = MessageDigest.getInstance("MD5")
+        fun add(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val size = bytes.size
+            digest.update(byteArrayOf(
+                (size ushr 24).toByte(), (size ushr 16).toByte(),
+                (size ushr 8).toByte(), size.toByte()
+            ))
+            digest.update(bytes)
+        }
+        add(identity.fingerprint())
+        add(channels.size.toString())
+        channels.forEach { channel ->
+            add(channel.identifier); add(channel.major.toString()); add(channel.minor.toString())
+            add(channel.callSign); add(channel.network); add(channel.logoUrl)
+        }
+        add(airings.size.toString())
+        airings.forEach { airing ->
+            add(airing.path); add(airing.channelId); add(airing.startMs.toString())
+            add(airing.durationMs.toString()); add(airing.title); add(airing.subtitle); add(airing.description)
+        }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    }
+
     companion object {
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
         private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
         private const val CLOCK_SKEW_TOLERANCE_MS = 5L * 60L * 1000L
     }

@@ -38,54 +38,56 @@ internal class EpgGuideView(context: Context) : View(context) {
     private var lastNotifiedProgramPath: String? = null
     private var lastNotifiedChannelId: String? = null
 
-    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff101820.toInt() }
-    private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff1b2b37.toInt() }
-    private val channelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff17242e.toInt() }
-    private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff315a72.toInt() }
-    private val altCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff3e5260.toInt() }
+    private val backgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff0b0d12.toInt() }
+    private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff0b0d12.toInt() }
+    private val channelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff0b0d12.toInt() }
+    private val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff161a23.toInt() }
+    private val altCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff161a23.toInt() }
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffffc04b.toInt()
+        color = 0xffffffff.toInt()
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
     }
     private val separatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xff536574.toInt()
+        color = 0xff1f2430.toInt()
         strokeWidth = dp(1f)
     }
     private val nowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffff4e55.toInt()
+        color = 0xffef4c4c.toInt()
         strokeWidth = dp(3f)
     }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xfff5f7f8.toInt()
+        color = 0xfff2f4f8.toInt()
         textSize = dp(25f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffd0dbe2.toInt()
+        color = 0xff9aa3b5.toInt()
         textSize = dp(19f)
     }
     private val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffb8c7d1.toInt()
+        color = 0xff9aa3b5.toInt()
         textSize = dp(18f)
     }
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffffffff.toInt()
+        color = 0xfff2f4f8.toInt()
         textSize = dp(25f)
         typeface = Typeface.create("sans-serif", Typeface.BOLD)
     }
     private val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffe9eef2.toInt()
+        color = 0xfff2f4f8.toInt()
         textSize = dp(20f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val logoFallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffe9eef2.toInt()
+        color = 0xff9aa3b5.toInt()
         textSize = dp(17f)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
-    private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xffffbd4a.toInt() }
+    private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff5b8cff.toInt() }
+    private val nowCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff1f2430.toInt() }
+    private val focusedCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff2c3445.toInt() }
     private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val compactTimeFormat = SimpleDateFormat("h:mma", Locale.getDefault())
 
@@ -227,7 +229,12 @@ internal class EpgGuideView(context: Context) : View(context) {
                 visibleCells++
                 val isSelected = channelIndex == selectedRow &&
                     selectedTimeMs >= airing.startMs && selectedTimeMs < airing.endMs
-                val paint = if (airingIndex % 2 == 0) cellPaint else altCellPaint
+                val isNow = airing.startMs <= now && now < airing.endMs
+                val paint = when {
+                    isSelected -> focusedCellPaint
+                    isNow -> nowCellPaint
+                    else -> cellPaint
+                }
                 canvas.drawRoundRect(cell, dp(5f), dp(5f), paint)
                 if (isSelected) canvas.drawRoundRect(cell, dp(5f), dp(5f), selectedPaint)
 
@@ -307,7 +314,7 @@ internal class EpgGuideView(context: Context) : View(context) {
         }
     }
 
-    private val logoBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff263744.toInt() }
+    private val logoBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xff1f2430.toInt() }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private fun drawTimeScale(canvas: Canvas) {

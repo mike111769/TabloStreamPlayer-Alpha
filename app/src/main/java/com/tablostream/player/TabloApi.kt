@@ -362,7 +362,7 @@ class TabloApi(private val context: Context) {
     fun serverInfo(): JSONObject = localRequest("GET", "/server/info") as? JSONObject
         ?: throw ApiException(0, "The Tablo did not return device information.")
 
-    fun guideStatus(): JSONObject = localRequest("GET", "/server/guide/status") as? JSONObject
+    fun guideStatus(): JSONObject = localRequest("GET", "/server/guide/status?lh") as? JSONObject
         ?: throw ApiException(0, "The Tablo did not return guide status.")
 
     fun startRecordingWatch(path: String): TabloWatchStream {
