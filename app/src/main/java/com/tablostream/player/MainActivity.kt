@@ -519,6 +519,89 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showPlayerMenu() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Player menu")
+            .setItems(arrayOf("Record")) { _, which ->
+                if (which == 0) confirmCurrentProgramRecording()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+        DiagnosticLogger.log("UI", "PLAYER_MENU_OPENED",
+            "liveChannel=${playingChannel != null}")
+    }
+
+    private fun confirmCurrentProgramRecording() {
+        val channel = playingChannel
+        if (channel == null) {
+            Toast.makeText(
+                this,
+                "Recording is available while watching live TV.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val airing = guideAirings.asSequence()
+            .filter {
+                it.channelId == channel.identifier &&
+                    it.startMs <= now && it.endMs > now && it.path.isNotBlank()
+            }
+            .maxByOrNull { it.startMs }
+
+        if (airing == null) {
+            DiagnosticLogger.warn("RECORDINGS", "CURRENT_PROGRAM_NOT_FOUND",
+                "channelId=${channel.identifier} guideAirings=${guideAirings.size}")
+            Toast.makeText(
+                this,
+                "No current program listing was found for ${channel.displayName}. Refresh the guide and try again.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val endText = java.text.DateFormat.getTimeInstance(
+            java.text.DateFormat.SHORT
+        ).format(Date(airing.endMs))
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Record current program?")
+            .setMessage("${channel.displayName}\n${airing.title}\nOn air now · ends $endText")
+            .setPositiveButton("Record") { _, _ -> scheduleCurrentProgram(airing, channel) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun scheduleCurrentProgram(airing: ProgramAiring, channel: OtaChannel) {
+        Toast.makeText(this, "Sending recording request to Tablo…", Toast.LENGTH_SHORT).show()
+        DiagnosticLogger.log("RECORDINGS", "CURRENT_PROGRAM_RECORD_REQUESTED",
+            "channelId=${channel.identifier} airingPathPresent=${airing.path.isNotBlank()}")
+        worker.execute {
+            try {
+                api.scheduleAiring(airing.path)
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "${airing.title}: recording requested on Tablo.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                DiagnosticLogger.log("RECORDINGS", "CURRENT_PROGRAM_RECORD_CONFIRMED",
+                    "channelId=${channel.identifier} title=${airing.title}")
+            } catch (e: Exception) {
+                DiagnosticLogger.warn("RECORDINGS", "CURRENT_PROGRAM_RECORD_FAILED",
+                    "channelId=${channel.identifier}", e)
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Tablo could not start recording ${airing.title}: ${e.message ?: e.javaClass.simpleName}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
     private fun showGuideLoadingScreen(message: String, allowRetry: Boolean = false) {
         currentScreen = Screen.GUIDE
         guideUiReady = false
@@ -762,6 +845,15 @@ class MainActivity : Activity() {
     private enum class Screen { SIGN_IN, GUIDE, SIDEBAR, SETTINGS, RECORDINGS, SCHEDULED, PLAYER }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && currentScreen == Screen.PLAYER) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_MENU,
+                android.view.KeyEvent.KEYCODE_SETTINGS -> {
+                    showPlayerMenu()
+                    return true
+                }
+            }
+        }
         if (event.action == android.view.KeyEvent.ACTION_DOWN && currentScreen == Screen.GUIDE) {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -1937,11 +2029,24 @@ class MainActivity : Activity() {
         videoFrame.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
             setMargins(0, dp(22), dp(24), 0)
         })
+        val menuButton = Button(this).apply {
+            text = "MENU"
+            textSize = 13f
+            minWidth = dp(84)
+            minHeight = dp(44)
+            isFocusable = true
+            contentDescription = "Player menu"
+            setOnClickListener { showPlayerMenu() }
+        }
+        videoFrame.addView(menuButton, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(24), dp(18), 0, 0)
+        })
         root.addView(videoFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
             clock.visibility = visibility
+            menuButton.visibility = visibility
             if (visibility == View.VISIBLE) startPlaybackClock(playbackSession) else stopPlaybackClock()
         })
         (view.videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
