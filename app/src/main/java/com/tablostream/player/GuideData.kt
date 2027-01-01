@@ -13,6 +13,12 @@ import java.time.format.DateTimeFormatter
 
 internal fun normalizeGuideText(value: String?): String =
     value?.trim()?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }.orEmpty()
+internal fun normalizeGuideSubtitle(value: String?): String =
+    normalizeGuideText(value).split(Regex("\\s*(?:·|•|–|—|\\s-\\s)\\s*"))
+        .map(String::trim)
+        .filterNot { it.equals("null", ignoreCase = true) || it.matches(Regex("(?i)S0E0")) }
+        .filter(String::isNotBlank)
+        .joinToString(" · ")
 data class ProgramAiring(
     val path: String,
     val channelId: String,
@@ -58,7 +64,7 @@ object TabloGuideDataParser {
             }
         }
         if (title.isBlank()) return null
-        val subtype = listOfNotNull(
+        val subtype = normalizeGuideSubtitle(listOfNotNull(
             episode?.textOrEmpty("title")?.takeIf(String::isNotBlank),
             episode?.let { e ->
                 val season = e.optInt("season_number", -1)
@@ -66,7 +72,7 @@ object TabloGuideDataParser {
                 // Tablo can return placeholder zeroes when episode metadata is absent.
                 if (season > 0 && number > 0) "S${season}E${number}" else null
             }
-        ).distinct().joinToString(" · ")
+        ).distinct().joinToString(" · "))
         ProgramAiring(
             path = path,
             channelId = channelId,
