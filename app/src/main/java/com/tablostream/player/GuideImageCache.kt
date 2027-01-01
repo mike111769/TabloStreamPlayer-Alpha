@@ -18,7 +18,7 @@ import javax.net.ssl.HttpsURLConnection
 /** Persistent, bounded channel-logo cache. All network and disk decoding work runs off the UI thread. */
 internal class GuideImageCache(context: Context) {
     private val directory = File(context.applicationContext.filesDir, "guide-images")
-    private val io = Executors.newSingleThreadExecutor { task ->
+    private val io = Executors.newFixedThreadPool(4) { task ->
         Thread(task, "guide-image-cache").apply { isDaemon = true }
     }
     private val main = Handler(Looper.getMainLooper())
@@ -121,6 +121,7 @@ internal class GuideImageCache(context: Context) {
         return null
     }
 
+    @Synchronized
     private fun pruneCache() {
         val files = directory.listFiles { item -> item.isFile && item.name.endsWith(".img") } ?: return
         var total = files.sumOf(File::length)
