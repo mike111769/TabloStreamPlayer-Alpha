@@ -17,7 +17,8 @@ import java.util.concurrent.Executors
 
 /** Persistent, bounded channel-logo cache. All network and disk decoding work runs off the UI thread. */
 internal class GuideImageCache(context: Context) {
-    private val directory = File(context.applicationContext.filesDir, "guide-images")
+    private val appContext = context.applicationContext
+    private val directory = File(appContext.filesDir, "guide-images")
     private val io = Executors.newFixedThreadPool(4) { task ->
         Thread(task, "guide-image-cache").apply { isDaemon = true }
     }
@@ -57,6 +58,11 @@ internal class GuideImageCache(context: Context) {
                         "host=${URL(url).host} bytes=${file.length()}")
                     file.delete()
                 }
+                if (cachedBitmap == null && !hasValidatedInternet()) {
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_DOWNLOAD_SKIPPED",
+                        "host=${URL(url).host} reason=no_validated_internet diskCacheChecked=true")
+                    return@execute
+                }
                 if (cachedBitmap == null) {
                     DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_DOWNLOAD_START",
                         "host=${URL(url).host} scheme=${URL(url).protocol} cacheFilePresent=${file.isFile}")
@@ -75,6 +81,18 @@ internal class GuideImageCache(context: Context) {
             } finally {
                 pending.remove(key)
             }
+        }
+    }
+
+    private fun hasValidatedInternet(): Boolean {
+        return try {
+            val manager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val active = manager.activeNetwork ?: return false
+            val capabilities = manager.getNetworkCapabilities(active) ?: return false
+            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
         }
     }
 
