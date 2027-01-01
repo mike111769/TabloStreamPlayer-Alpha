@@ -13,7 +13,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import javax.net.ssl.HttpsURLConnection
+
 
 /** Persistent, bounded channel-logo cache. All network and disk decoding work runs off the UI thread. */
 internal class GuideImageCache(context: Context) {
@@ -40,9 +40,9 @@ internal class GuideImageCache(context: Context) {
 
     fun request(url: String, onChanged: () -> Unit = {}) {
         if (url.isBlank()) return
-        if (!url.startsWith("https://", ignoreCase = true)) {
+        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_URL_REJECTED",
-                "reason=non_https host=${runCatching { URL(url).host }.getOrDefault("unknown")}")
+                "reason=unsupported_scheme host=${runCatching { URL(url).host }.getOrDefault("unknown")} scheme=${runCatching { URL(url).protocol }.getOrDefault("unknown")}")
             return
         }
         val key = cacheKey(url)
@@ -101,8 +101,8 @@ internal class GuideImageCache(context: Context) {
     private fun download(source: String): ByteArray? {
         var current = URL(source)
         for (redirect in 0..MAX_REDIRECTS) {
-            if (!current.protocol.equals("https", true) || current.userInfo != null) return null
-            val connection = current.openConnection() as? HttpsURLConnection ?: return null
+            if (current.protocol.lowercase() !in setOf("http", "https") || current.userInfo != null) return null
+            val connection = current.openConnection() as? HttpURLConnection ?: return null
             connection.instanceFollowRedirects = false
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS
@@ -114,7 +114,7 @@ internal class GuideImageCache(context: Context) {
                     if (redirect == MAX_REDIRECTS) return null
                     val location = connection.getHeaderField("Location") ?: return null
                     val next = URL(current, location)
-                    if (!next.protocol.equals("https", true) || next.userInfo != null) return null
+                    if (next.protocol.lowercase() !in setOf("http", "https") || next.userInfo != null) return null
                     val fromHost = current.host.lowercase()
                     val toHost = next.host.lowercase()
                     DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_REDIRECT",
@@ -128,12 +128,13 @@ internal class GuideImageCache(context: Context) {
                     return null
                 }
                 val contentType = connection.contentType.orEmpty().substringBefore(';').trim()
-                if ((!contentType.startsWith("image/") && contentType != "application/octet-stream") ||
-                    connection.contentLengthLong > MAX_IMAGE_BYTES) {
+                if (connection.contentLengthLong > MAX_IMAGE_BYTES) {
                     DiagnosticLogger.warn("OFFLINE_CACHE", "CHANNEL_LOGO_CONTENT_REJECTED",
                         "host=${current.host} contentType=$contentType contentLength=${connection.contentLengthLong}")
                     return null
                 }
+                DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_RESPONSE",
+                    "host=${current.host} scheme=${current.protocol} contentType=$contentType contentLength=${connection.contentLengthLong}")
                 val output = ByteArrayOutputStream()
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(8192)
