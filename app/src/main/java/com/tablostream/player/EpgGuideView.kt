@@ -114,9 +114,14 @@ internal class EpgGuideView(context: Context) : View(context) {
         if (channels.isNotEmpty()) selectedTimeMs = clampToCachedSchedule(selectedTimeMs)
         lastNotifiedProgramPath = null
         lastNotifiedChannelId = null
-        imageCache.prefetch(channels.map(OtaChannel::logoUrl)) { postInvalidate() }
+        refreshChannelArtwork()
         notifySelectedProgram()
         invalidate()
+    }
+
+    /** Retry any missing remote artwork after connectivity returns. Cached images are skipped. */
+    fun refreshChannelArtwork() {
+        imageCache.prefetch(channels.map(OtaChannel::logoUrl)) { postInvalidate() }
     }
 
     fun moveChannelPage(direction: Int) {

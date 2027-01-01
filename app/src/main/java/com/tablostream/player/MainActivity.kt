@@ -172,11 +172,15 @@ class MainActivity : Activity() {
                     if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) add("VPN")
                     if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) add("BLUETOOTH")
                 }.joinToString(",").ifBlank { "UNKNOWN" }
+                val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 DiagnosticLogger.log("NETWORK", "DEFAULT_NETWORK_CAPABILITIES",
                     "networkHandle=${network.networkHandle} transports=$transports " +
                         "internet=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
-                        "validated=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)} " +
+                        "validated=$validated " +
                         "notMetered=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}")
+                if (validated) {
+                    runOnUiThread { guideView?.refreshChannelArtwork() }
+                }
             }
 
             override fun onLost(network: Network) {
