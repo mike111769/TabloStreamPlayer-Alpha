@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
+          git add -f assets/tablo-stream-player-alpha.1.apk assets/tablo-stream-player-alpha.2.apk
           if git diff --cached --quiet; then
             echo "APK assets already match the published downloads."
             exit 0
