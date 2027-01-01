@@ -986,34 +986,27 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
         }
 
-        val header = TextView(this).apply {
-            text = "${channel.displayName}  •  NATIVE LIVE"
-            textSize = 21f
-            setTextColor(Color.WHITE)
-            setPadding(20, 14, 20, 14)
-            setBackgroundColor(0xFF18232D.toInt())
-        }
-
         val video = SurfaceView(this)
         nativeSurfaceView = video
-        root.addView(header)
         root.addView(video, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
 
         video.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
+                DiagnosticLogger.log("NATIVE_FFMPEG", "SURFACE_CREATED",
+                    "channelId=${channel.identifier} width=${video.width} height=${video.height}")
                 nativePlaybackThread = Thread {
                     try {
                         val result = NativeFfmpeg.play(playlistUrl, channel.displayName, holder.surface, playbackPrefs.getInt("deinterlace_mode_v2", 0), playbackPrefs.getInt("video_decoder_mode", 2))
-                        runOnUiThread {
-                            if (nativeSurfaceView === video) {
-                                header.text = result
-                            }
-                        }
+                        DiagnosticLogger.log("NATIVE_FFMPEG", "PLAYBACK_RESULT",
+                            "channelId=${channel.identifier} result=${result.take(300)}")
                     } catch (e: Throwable) {
+                        DiagnosticLogger.error("NATIVE_FFMPEG",
+                            "PLAYBACK_FAILED channelId=${channel.identifier}", e)
                         runOnUiThread {
-                            header.text =
-                                "Native playback error: ${e.message ?: e.javaClass.simpleName}"
+                            Toast.makeText(this@MainActivity,
+                                "Native playback failed: ${e.message ?: e.javaClass.simpleName}",
+                                Toast.LENGTH_LONG).show()
                         }
                     }
                 }.apply {
@@ -1027,6 +1020,8 @@ class MainActivity : Activity() {
             ) = Unit
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                DiagnosticLogger.log("NATIVE_FFMPEG", "SURFACE_DESTROYED",
+                    "channelId=${channel.identifier}")
                 NativeFfmpeg.stopPlayback()
             }
         })
@@ -1071,20 +1066,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
         }
-        val header = TextView(this).apply {
-            text = "${channel.displayName}   •   MEDIA3 STARTING"
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            setPadding(20, 12, 20, 12)
-            setBackgroundColor(0xFF18232D.toInt())
-        }
         val view = PlayerView(this).apply {
             useController = true
             controllerAutoShow = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         }
         playerView = view
-        root.addView(header)
         val videoFrame = FrameLayout(this)
         videoFrame.addView(view, FrameLayout.LayoutParams(-1, -1))
         val clock = TextView(this).apply {
@@ -1151,12 +1138,6 @@ class MainActivity : Activity() {
                         "isPlaying=${exo.isPlaying} playWhenReady=${exo.playWhenReady} " +
                         "suppressionReason=${exo.playbackSuppressionReason} positionMs=${exo.currentPosition} " +
                         "bufferedPositionMs=${exo.bufferedPosition}")
-                header.text = when (playbackState) {
-                    Player.STATE_BUFFERING -> "${channel.displayName}   •   BUFFERING"
-                    Player.STATE_READY -> "${channel.displayName}   •   MEDIA3 LIVE"
-                    Player.STATE_ENDED -> "${channel.displayName}   •   STREAM ENDED"
-                    else -> "${channel.displayName}   •   MEDIA3 ${stateName}"
-                }
             }
 
             override fun onIsLoadingChanged(isLoading: Boolean) {
@@ -1245,7 +1226,6 @@ class MainActivity : Activity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                header.text = "Playback error: ${error.errorCodeName}"
                 DiagnosticLogger.log(
                     "MEDIA3",
                     "PLAYBACK_RECOVERY_REQUIRED",
