@@ -188,22 +188,24 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    private fun updateGuideInfo(channel: OtaChannel, airing: ProgramAiring?) {
+        guideInfoText?.text = if (airing == null) {
+            "${channel.displayName}  ·  No listing at this time"
+        } else {
+            val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.startMs)) +
+                " – " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.endMs))
+            "${channel.displayName}  ·  ${airing.title}" +
+                (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "") +
+                "  ·  $time"
+        }
+    }
+
     private fun buildUi() {
         currentScreen = Screen.GUIDE
         val view = guideView ?: EpgGuideView(this).also { created ->
             guideView = created
             created.onSelectedChannel = ::tuneChannel
-            created.onSelectedProgramChanged = { channel, airing ->
-                guideInfoText?.text = if (airing == null) {
-                    "${channel.displayName}  ·  No listing at this time"
-                } else {
-                    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.startMs)) +
-                        " – " + java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(Date(airing.endMs))
-                    "${channel.displayName}  ·  ${airing.title}" +
-                        (airing.subtitle.takeIf(String::isNotBlank)?.let { "  ·  $it" } ?: "") +
-                        "  ·  $time"
-                }
-            }
+            created.onSelectedProgramChanged = ::updateGuideInfo
         }
         view.submit(guideChannels, guideAirings)
         (view.parent as? android.view.ViewGroup)?.removeView(view)
@@ -221,7 +223,7 @@ class MainActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val help = TextView(this).apply {
-            text = "◀ MENU    ▲/▼ CHANNEL    ◀/▶ TIME    PAGE/FF 6 HOURS    SELECT WATCH"
+            text = "◀ MENU    ▲/▼ CHANNEL    ◀/▶ 30 MIN    PAGE 6 HOURS    FF/REW 1 DAY    SELECT WATCH"
             textSize = 12f
             setTextColor(0xffaebdc7.toInt())
             gravity = Gravity.END
@@ -231,6 +233,7 @@ class MainActivity : Activity() {
         root.addView(footer, FrameLayout.LayoutParams(-1, dp(78), Gravity.BOTTOM))
         setContentView(root)
         guideStatusText = help
+        view.selectedChannel()?.let { selected -> updateGuideInfo(selected, view.selectedProgram()) }
         if (guideChannels.isEmpty() || guideAirings.isEmpty()) {
             guideStatusText?.text = if (api.session == null) "Sign in to load your Tablo guide" else "No cached guide yet · attempting local Tablo refresh"
         } else {
@@ -542,6 +545,8 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_EXPORT_DIAGNOSTICS || resultCode != RESULT_OK || data?.data == null) return
         try {
+            DiagnosticLogger.log("DIAGNOSTICS", "EXPORT_REQUESTED")
+            DiagnosticLogger.flush(2500L)
             val logs = DiagnosticLogger.logFiles()
             contentResolver.openOutputStream(data.data!!)?.use { output ->
                 java.util.zip.ZipOutputStream(output).use { zip ->
@@ -1615,6 +1620,19 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
+        try {
+            networkCallback?.let { callback ->
+                (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                    .unregisterNetworkCallback(callback)
+            }
+        } catch (e: Exception) {
+            DiagnosticLogger.warn("NETWORK", "NETWORK_MONITOR_UNREGISTER_FAILED", "", e)
+        }
+        networkCallback = null
+        diagnosticsExecutor.shutdownNow()
+        activeWatchStartedElapsedMs = 0L
+        DiagnosticLogger.log("APP", "ACTIVITY_DESTROYED", "screen=$currentScreen")
+        DiagnosticLogger.flush(1500L)
         worker.shutdown()
         super.onDestroy()
     }
@@ -1624,35 +1642,9 @@ class MainActivity : Activity() {
         return GuideCacheIdentity(session.email, session.profileId, session.serverId)
     }
 
-    private fun readGuideCache(): GuideCacheRead {
-        val identity = currentGuideIdentity()
-            ?: return GuideCacheRead(emptyList(), GuideCacheState.INVALID, 0L)
-        return guideCache.read(identity, System.currentTimeMillis())
-    }
-
-    private fun saveCachedChannels(list: List<OtaChannel>) {
-        val identity = currentGuideIdentity()
-            ?: throw IllegalStateException("Cannot save a guide without an active Tablo session.")
-        val channels = list.map {
-            GuideCacheChannel(it.identifier, it.major, it.minor, it.callSign, it.network)
-        }
-        guideCache.save(identity, channels, System.currentTimeMillis())
-    }
-
-    private fun loadCachedChannels(): List<OtaChannel> =
-        readGuideCache().channels.map {
-            OtaChannel(it.identifier, it.major, it.minor, it.callSign, it.network)
-        }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
-        private const val GUIDE_PREFS = "tablostream_player_guide_prefs"
-        private const val KEY_GUIDE_ENVELOPE = "ota_guide_envelope"
-        private const val KEY_CHANNELS = "ota_channels"
-        private const val KEY_GUIDE_TIME = "ota_channels_saved_at"
-        private const val KEY_PROFILE_ID = "profile_id"
-        private const val KEY_SERVER_ID = "server_id"
         private const val REQUEST_EXPORT_DIAGNOSTICS = 7001
         private const val GUIDE_REFRESH_INTERVAL_MS = 6L * 60L * 60L * 1000L
     }
