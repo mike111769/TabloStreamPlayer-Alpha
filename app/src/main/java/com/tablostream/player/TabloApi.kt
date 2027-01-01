@@ -176,6 +176,8 @@ class TabloApi(private val context: Context) {
         var missingRecords = 0
         var invalidOtaRecords = 0
         var ignoredNonOta = 0
+        var httpLogoUrls = 0
+        var httpsLogoUrls = 0
         val batches = pathList.chunked(BATCH_SIZE)
         batches.forEachIndexed { index, batch ->
             try {
@@ -202,13 +204,16 @@ class TabloApi(private val context: Context) {
                         invalidOtaRecords++
                         return@forEach
                     }
+                    val logoUrl = preferredChannelLogo(info)
+                    if (logoUrl.startsWith("http://", true)) httpLogoUrls++
+                    if (logoUrl.startsWith("https://", true)) httpsLogoUrls++
                     channels += OtaChannel(
                         identifier = identifier,
                         major = info.optInt("major", 0),
                         minor = info.optInt("minor", 0),
                         callSign = call,
                         network = info.optString("network"),
-                        logoUrl = preferredChannelLogo(info)
+                        logoUrl = logoUrl
                     )
                 }
             } catch (e: Exception) {
@@ -227,6 +232,9 @@ class TabloApi(private val context: Context) {
             throw ApiException(0,
                 "The Tablo channel list was incomplete (failed batches=$failedBatches, missing records=$missingRecords, invalid OTA records=$invalidOtaRecords). The previous complete guide was retained.")
         }
+        DiagnosticLogger.log("GUIDE", "CHANNEL_LOGO_URL_AUDIT",
+            "channels=${sorted.size} httpUrls=$httpLogoUrls httpsUrls=$httpsLogoUrls " +
+                "missingUrls=${(sorted.size - httpLogoUrls - httpsLogoUrls).coerceAtLeast(0)}")
         DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_COMPLETE", "otaChannels=${sorted.size}")
         return sorted
     }
@@ -320,10 +328,12 @@ class TabloApi(private val context: Context) {
                 DiagnosticLogger.warn("GUIDE", "CLOUD_CHANNEL_LOGO_METADATA_FAILED", "day=$day", e)
             }
         }
+        val httpUrls = result.values.count { it.startsWith("http://", true) }
+        val httpsUrls = result.values.count { it.startsWith("https://", true) }
         DiagnosticLogger.log(
             "GUIDE",
             "CLOUD_CHANNEL_LOGO_METADATA_COMPLETE",
-            "requested=${channelIdentifiers.size} resolved=${result.size}"
+            "requested=${channelIdentifiers.size} resolved=${result.size} httpUrls=$httpUrls httpsUrls=$httpsUrls"
         )
         return result
     }
