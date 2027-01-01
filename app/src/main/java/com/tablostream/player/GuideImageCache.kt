@@ -57,6 +57,10 @@ internal class GuideImageCache(context: Context) {
                         "host=${URL(url).host} bytes=${file.length()}")
                     file.delete()
                 }
+                if (cachedBitmap == null) {
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_DOWNLOAD_START",
+                        "host=${URL(url).host} scheme=${URL(url).protocol} cacheFilePresent=${file.isFile}")
+                }
                 val bitmap = cachedBitmap ?: fetchAndStore(url, file)
                 if (bitmap != null) {
                     memory.put(key, bitmap)
