@@ -35,6 +35,7 @@ import java.io.File
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
     private var legacyGuideCacheRestored = false
     private var recordingCacheSavedAtMs: Long = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastValidatedInternetAvailable = false
+    private val cloudLogoRefreshInProgress = AtomicBoolean(false)
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var localProbe: Runnable? = null
     private var activeWatchStartedElapsedMs: Long = 0L
@@ -166,8 +169,97 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun isValidatedInternetAvailable(): Boolean {
+        return try {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val active = manager.activeNetwork ?: return false
+            val capabilities = manager.getNetworkCapabilities(active) ?: return false
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun updateValidatedInternetState(validated: Boolean, source: String) {
+        val previous = lastValidatedInternetAvailable
+        lastValidatedInternetAvailable = validated
+        if (previous == validated) return
+
+        DiagnosticLogger.log(
+            "NETWORK",
+            if (validated) "VALIDATED_INTERNET_AVAILABLE" else "VALIDATED_INTERNET_UNAVAILABLE",
+            "source=$source previous=$previous"
+        )
+        if (validated && !previous) {
+            DiagnosticLogger.log("OFFLINE_CACHE", "INTERNET_RESTORED_RETRYING_CHANNEL_ARTWORK",
+                "source=$source channels=${guideChannels.size}")
+            runOnUiThread { guideView?.refreshChannelArtwork() }
+            refreshCachedGuideLogosAfterInternetReturns(source)
+        }
+    }
+
+    private fun refreshCachedGuideLogosAfterInternetReturns(source: String) {
+        if (api.session == null) {
+            DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SKIPPED",
+                "reason=no_session source=$source")
+            return
+        }
+        if (!cloudLogoRefreshInProgress.compareAndSet(false, true)) {
+            DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SKIPPED",
+                "reason=already_running source=$source")
+            return
+        }
+
+        worker.execute {
+            try {
+                if (!isValidatedInternetAvailable()) {
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SKIPPED",
+                        "reason=internet_no_longer_validated source=$source")
+                    return@execute
+                }
+                val identity = currentGuideIdentity() ?: return@execute
+                val cached = offlineGuideStore.read(identity)
+                if (cached == null) {
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SKIPPED",
+                        "reason=no_verified_guide_cache source=$source")
+                    return@execute
+                }
+
+                val enrichedChannels = enrichChannelLogosFromTabloMetadata(cached.channels)
+                if (enrichedChannels != cached.channels) {
+                    offlineGuideStore.write(identity, enrichedChannels, cached.airings,
+                        cached.savedAtMs, cached.serverGuideLastUpdate)
+                    runOnUiThread {
+                        guideCacheSavedAtMs = cached.savedAtMs
+                        guideServerLastUpdate = cached.serverGuideLastUpdate
+                        legacyGuideCacheRestored = false
+                        updateGuide(enrichedChannels, cached.airings)
+                    }
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_SAVED",
+                        "source=$source channels=${enrichedChannels.size} " +
+                            "withLogoUrls=${enrichedChannels.count { it.logoUrl.isNotBlank() }}")
+                } else {
+                    DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_NO_CHANGES",
+                        "source=$source channels=${cached.channels.size}")
+                    runOnUiThread { guideView?.refreshChannelArtwork() }
+                }
+            } catch (e: Exception) {
+                DiagnosticLogger.warn("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_RETRY_FAILED",
+                    "source=$source", e)
+            } finally {
+                cloudLogoRefreshInProgress.set(false)
+            }
+        }
+    }
+
     private fun registerNetworkDiagnostics() {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val initialNetwork = manager.activeNetwork
+        val initialCapabilities = initialNetwork?.let(manager::getNetworkCapabilities)
+        lastValidatedInternetAvailable =
+            initialCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                initialCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 DiagnosticLogger.log("NETWORK", "DEFAULT_NETWORK_AVAILABLE", "networkHandle=${network.networkHandle}")
@@ -187,13 +279,18 @@ class MainActivity : Activity() {
                         "internet=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)} " +
                         "validated=$validated " +
                         "notMetered=${capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}")
-                if (validated) {
-                    runOnUiThread { guideView?.refreshChannelArtwork() }
-                }
+                updateValidatedInternetState(validated, "default_network_capabilities")
             }
 
             override fun onLost(network: Network) {
                 DiagnosticLogger.warn("NETWORK", "DEFAULT_NETWORK_LOST", "networkHandle=${network.networkHandle}")
+                media3Handler.postDelayed({
+                    val active = manager.activeNetwork
+                    val capabilities = active?.let(manager::getNetworkCapabilities)
+                    val validated = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    updateValidatedInternetState(validated, "default_network_lost_recheck")
+                }, INTERNET_STATE_RECHECK_DELAY_MS)
             }
 
             override fun onUnavailable() {
@@ -1171,14 +1268,26 @@ class MainActivity : Activity() {
                 "cloudIdentifiersMissing=${resolvedChannels.size - cloudIdentifiers.size} " +
                 "internetAdvertised=$internetAdvertised validatedInternet=$validatedInternet"
         )
-        DiagnosticLogger.log(
-            "OFFLINE_CACHE",
-            "CLOUD_CHANNEL_LOGO_LOOKUP_ATTEMPTED",
-            "channels=${resolvedChannels.size} cloudIdentifiers=${cloudIdentifiers.size} " +
-                "validatedInternet=$validatedInternet gate=disabled"
-        )
         val cloudLogos = try {
-            if (cloudIdentifiers.isNotEmpty()) api.fetchCloudChannelLogos(cloudIdentifiers) else emptyMap()
+            when {
+                cloudIdentifiers.isEmpty() -> emptyMap()
+                isValidatedInternetAvailable() -> {
+                    DiagnosticLogger.log(
+                        "OFFLINE_CACHE",
+                        "CLOUD_CHANNEL_LOGO_LOOKUP_ATTEMPTED",
+                        "channels=${resolvedChannels.size} cloudIdentifiers=${cloudIdentifiers.size} gate=validated_internet"
+                    )
+                    api.fetchCloudChannelLogos(cloudIdentifiers)
+                }
+                else -> {
+                    DiagnosticLogger.log(
+                        "OFFLINE_CACHE",
+                        "CLOUD_CHANNEL_LOGO_LOOKUP_SKIPPED",
+                        "channels=${resolvedChannels.size} cloudIdentifiers=${cloudIdentifiers.size} reason=no_validated_internet"
+                    )
+                    emptyMap()
+                }
+            }
         } catch (e: Exception) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_FALLBACK_FAILED", "", e)
             emptyMap()
@@ -2102,5 +2211,6 @@ class MainActivity : Activity() {
         private const val STALL_LOG_COOLDOWN_MS = 15_000L
         private const val LOCAL_TABLO_PROBE_INTERVAL_MS = 60_000L
         private const val WIFI_GUIDE_REFRESH_DEBOUNCE_MS = 2_500L
+        private const val INTERNET_STATE_RECHECK_DELAY_MS = 500L
     }
 }
