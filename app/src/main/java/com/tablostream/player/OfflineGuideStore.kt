@@ -28,7 +28,8 @@ class OfflineGuideStore(context: Context) {
         val cachedBytes = atomicFile.openRead().use { it.readBytes() }
         if (cachedBytes.size.toLong() !in 1L..MAX_CACHE_BYTES) return null
         val root = JSONObject(String(cachedBytes, Charsets.UTF_8))
-        if (root.optInt("schema") != SCHEMA_VERSION ||
+        val schema = root.optInt("schema")
+        if (schema !in LEGACY_SCHEMA_VERSION..SCHEMA_VERSION ||
             !root.optBoolean("complete", false) ||
             root.optString("identity") != identity.fingerprint()) return null
         val savedAt = root.optLong("savedAtMs", 0L)
@@ -45,8 +46,9 @@ class OfflineGuideStore(context: Context) {
             val id = item.optString("identifier")
             val callSign = item.optString("callSign")
             if (id.isBlank() || callSign.isBlank()) return null
+            val cloudIdentifier = if (schema >= SCHEMA_VERSION) item.optString("cloudIdentifier") else ""
             channels += OtaChannel(id, item.optInt("major"), item.optInt("minor"), callSign,
-                item.optString("network"), item.optString("logoUrl"))
+                item.optString("network"), item.optString("logoUrl"), cloudIdentifier)
         }
         if (channels.map(OtaChannel::identifier).distinct().size != channels.size) return null
 
@@ -64,7 +66,12 @@ class OfflineGuideStore(context: Context) {
         }
         if (airings.map(ProgramAiring::path).distinct().size != airings.size) return null
         val expectedMd5 = root.optString("contentMd5")
-        val actualMd5 = guideMd5(identity, channels, airings)
+        val actualMd5 = guideMd5(
+            identity,
+            channels,
+            airings,
+            includeCloudIdentifiers = schema >= SCHEMA_VERSION
+        )
         if (expectedMd5.isBlank() || !expectedMd5.equals(actualMd5, ignoreCase = true)) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "GUIDE_CACHE_MD5_MISMATCH",
                 "expectedPresent=${expectedMd5.isNotBlank()} channels=${channels.size} airings=${airings.size}")
@@ -125,7 +132,8 @@ class OfflineGuideStore(context: Context) {
         channels.forEach { channel ->
             channelArray.put(JSONObject()
                 .put("identifier", channel.identifier).put("major", channel.major).put("minor", channel.minor)
-                .put("callSign", channel.callSign).put("network", channel.network).put("logoUrl", channel.logoUrl))
+                .put("callSign", channel.callSign).put("network", channel.network)
+                .put("logoUrl", channel.logoUrl).put("cloudIdentifier", channel.cloudIdentifier))
         }
         val airingArray = JSONArray()
         normalizedAirings.forEach { airing ->
@@ -162,7 +170,8 @@ class OfflineGuideStore(context: Context) {
     private fun guideMd5(
         identity: GuideCacheIdentity,
         channels: List<OtaChannel>,
-        airings: List<ProgramAiring>
+        airings: List<ProgramAiring>,
+        includeCloudIdentifiers: Boolean = true
     ): String {
         val digest = MessageDigest.getInstance("MD5")
         fun add(value: String) {
@@ -177,7 +186,9 @@ class OfflineGuideStore(context: Context) {
         add(identity.fingerprint())
         add(channels.size.toString())
         channels.forEach { channel ->
-            add(channel.identifier); add(channel.major.toString()); add(channel.minor.toString())
+            add(channel.identifier)
+            if (includeCloudIdentifiers) add(channel.cloudIdentifier)
+            add(channel.major.toString()); add(channel.minor.toString())
             add(channel.callSign); add(channel.network); add(channel.logoUrl)
         }
         add(airings.size.toString())
@@ -189,7 +200,8 @@ class OfflineGuideStore(context: Context) {
     }
 
     companion object {
-        private const val SCHEMA_VERSION = 3
+        private const val LEGACY_SCHEMA_VERSION = 3
+        private const val SCHEMA_VERSION = 4
         private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
         private const val CLOCK_SKEW_TOLERANCE_MS = 5L * 60L * 1000L
     }

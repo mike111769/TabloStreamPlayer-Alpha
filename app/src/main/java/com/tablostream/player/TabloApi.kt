@@ -41,7 +41,8 @@ data class OtaChannel(
     val minor: Int,
     val callSign: String,
     val network: String,
-    val logoUrl: String = ""
+    val logoUrl: String = "",
+    val cloudIdentifier: String = ""
 ) {
     val displayName: String
         get() = if (major > 0) "$major.$minor  $callSign" else callSign
@@ -178,6 +179,7 @@ class TabloApi(private val context: Context) {
         var ignoredNonOta = 0
         var httpLogoUrls = 0
         var httpsLogoUrls = 0
+        var cloudIdentifierCount = 0
         val batches = pathList.chunked(BATCH_SIZE)
         batches.forEachIndexed { index, batch ->
             try {
@@ -205,6 +207,11 @@ class TabloApi(private val context: Context) {
                         return@forEach
                     }
                     val logoUrl = preferredChannelLogo(info)
+                    val cloudIdentifier = info.optString("channel_identifier").trim()
+                        .takeUnless { it.isBlank() || it.equals("null", true) }
+                        ?: info.optString("channelIdentifier").trim()
+                            .takeUnless { it.isBlank() || it.equals("null", true) }.orEmpty()
+                    if (cloudIdentifier.isNotBlank()) cloudIdentifierCount++
                     if (logoUrl.startsWith("http://", true)) httpLogoUrls++
                     if (logoUrl.startsWith("https://", true)) httpsLogoUrls++
                     channels += OtaChannel(
@@ -213,7 +220,8 @@ class TabloApi(private val context: Context) {
                         minor = info.optInt("minor", 0),
                         callSign = call,
                         network = info.optString("network"),
-                        logoUrl = logoUrl
+                        logoUrl = logoUrl,
+                        cloudIdentifier = cloudIdentifier
                     )
                 }
             } catch (e: Exception) {
@@ -227,7 +235,8 @@ class TabloApi(private val context: Context) {
         val sorted = channels.sortedWith(compareBy<OtaChannel> { it.major }.thenBy { it.minor }.thenBy { it.callSign })
         DiagnosticLogger.log("GUIDE", "CHANNELS_FETCH_AUDIT",
             "paths=${pathList.size} ota=${sorted.size} ignoredNonOta=$ignoredNonOta " +
-                "missing=$missingRecords invalidOta=$invalidOtaRecords failedBatches=$failedBatches")
+                "missing=$missingRecords invalidOta=$invalidOtaRecords failedBatches=$failedBatches " +
+                "cloudIdentifiers=$cloudIdentifierCount")
         if (failedBatches > 0 || missingRecords > 0 || invalidOtaRecords > 0 || sorted.isEmpty()) {
             throw ApiException(0,
                 "The Tablo channel list was incomplete (failed batches=$failedBatches, missing records=$missingRecords, invalid OTA records=$invalidOtaRecords). The previous complete guide was retained.")
@@ -286,10 +295,13 @@ class TabloApi(private val context: Context) {
      * Use that as a fallback only for OTA channels whose local /batch metadata had no usable logo.
      * The URLs are persisted in the offline guide snapshot and downloaded by GuideImageCache.
      */
-    fun fetchCloudChannelLogos(channelIdentifiers: Set<String>): Map<String, String> {
-        if (channelIdentifiers.isEmpty()) return emptyMap()
+    fun fetchCloudChannelLogos(cloudIdentifiers: Set<String>): Map<String, String> {
+        val requestedIdentifiers = cloudIdentifiers.map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.toSet()
+        if (requestedIdentifiers.isEmpty()) return emptyMap()
         val s = requireSession()
         val result = LinkedHashMap<String, String>()
+        val matchedIdentifiers = LinkedHashSet<String>()
         val headers = mapOf(
             "Authorization" to "Bearer ${s.accountToken}",
             "Lighthouse" to s.lighthouseToken,
@@ -310,19 +322,21 @@ class TabloApi(private val context: Context) {
                 val grid = response.optJSONArray("grid") ?: JSONArray()
                 for (index in 0 until grid.length()) {
                     val channel = grid.optJSONObject(index)?.optJSONObject("channel") ?: continue
-                    val identifier = channel.optString("identifier")
-                    if (identifier !in channelIdentifiers || result.containsKey(identifier)) continue
+                    val identifier = channel.optString("identifier").trim()
+                    if (identifier !in requestedIdentifiers || matchedIdentifiers.contains(identifier)) continue
                     val kind = channel.optString("kind")
                     if (kind.isNotBlank() && !kind.equals("ota", ignoreCase = true)) continue
+                    matchedIdentifiers += identifier
                     val logo = preferredChannelLogo(channel)
                     if (logo.isNotBlank()) result[identifier] = logo
                 }
                 DiagnosticLogger.log(
                     "GUIDE",
                     "CLOUD_CHANNEL_LOGO_METADATA_BATCH",
-                    "day=$day gridEntries=${grid.length()} matched=${result.size} requested=${channelIdentifiers.size}"
+                    "day=$day gridEntries=${grid.length()} matchedChannels=${matchedIdentifiers.size} " +
+                        "logoUrls=${result.size} requested=${requestedIdentifiers.size}"
                 )
-                if (result.keys.containsAll(channelIdentifiers)) break
+                if (matchedIdentifiers.containsAll(requestedIdentifiers)) break
             } catch (e: Exception) {
                 // Cloud artwork is optional. A failure must never make the local guide unavailable.
                 DiagnosticLogger.warn("GUIDE", "CLOUD_CHANNEL_LOGO_METADATA_FAILED", "day=$day", e)
@@ -333,7 +347,8 @@ class TabloApi(private val context: Context) {
         DiagnosticLogger.log(
             "GUIDE",
             "CLOUD_CHANNEL_LOGO_METADATA_COMPLETE",
-            "requested=${channelIdentifiers.size} resolved=${result.size} httpUrls=$httpUrls httpsUrls=$httpsUrls"
+            "requested=${requestedIdentifiers.size} matchedChannels=${matchedIdentifiers.size} " +
+                "resolved=${result.size} httpUrls=$httpUrls httpsUrls=$httpsUrls"
         )
         return result
     }

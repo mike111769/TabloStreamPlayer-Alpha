@@ -1104,45 +1104,111 @@ class MainActivity : Activity() {
      * Prefer the cloud guide-grid artwork metadata used by TabloView when it is reachable.
      * Preserve local Tablo URLs as a fallback; the guide itself remains fully LAN/offline capable.
      */
-    private fun enrichChannelLogosFromTabloMetadata(channels: List<OtaChannel>): List<OtaChannel> {
+    private fun enrichChannelLogosFromTabloMetadata(
+        channels: List<OtaChannel>,
+        backfillCloudIdentifiers: Boolean = true
+    ): List<OtaChannel> {
         if (channels.isEmpty()) return channels
-        val channelIds = channels.mapTo(LinkedHashSet(), OtaChannel::identifier)
-        val localUrls = channels.count { it.logoUrl.isNotBlank() }
+        var resolvedChannels = channels
+        val missingCloudIdentifiers = channels.count { it.cloudIdentifier.isBlank() }
+
+        // Older offline snapshots stored only the local /guide/channels object ID.
+        // Fetch local channel metadata once to recover Tablo's stable cloud channel_identifier,
+        // while preserving the local ID used by guide-airing channel_path values.
+        if (backfillCloudIdentifiers && missingCloudIdentifiers > 0) {
+            val freshLocalChannels = try {
+                api.fetchOtaChannels()
+            } catch (e: Exception) {
+                DiagnosticLogger.warn(
+                    "OFFLINE_CACHE",
+                    "CLOUD_CHANNEL_IDENTIFIER_BACKFILL_FAILED",
+                    "missing=$missingCloudIdentifiers",
+                    e
+                )
+                emptyList()
+            }
+            if (freshLocalChannels.isNotEmpty()) {
+                val freshByLocalIdentifier = freshLocalChannels.associateBy(OtaChannel::identifier)
+                var localMatches = 0
+                var identifiersAdded = 0
+                resolvedChannels = channels.map { cached ->
+                    val fresh = freshByLocalIdentifier[cached.identifier] ?: return@map cached
+                    localMatches++
+                    val cloudIdentifier = fresh.cloudIdentifier.trim()
+                    if (cached.cloudIdentifier.isBlank() && cloudIdentifier.isNotBlank()) identifiersAdded++
+                    cached.copy(
+                        cloudIdentifier = cloudIdentifier.ifBlank { cached.cloudIdentifier },
+                        logoUrl = cached.logoUrl.ifBlank { fresh.logoUrl }
+                    )
+                }
+                DiagnosticLogger.log(
+                    "OFFLINE_CACHE",
+                    "CLOUD_CHANNEL_IDENTIFIER_BACKFILL",
+                    "cachedChannels=${channels.size} localChannels=${freshLocalChannels.size} " +
+                        "localMatches=$localMatches identifiersAdded=$identifiersAdded " +
+                        "stillMissing=${resolvedChannels.count { it.cloudIdentifier.isBlank() }}"
+                )
+            }
+        }
+
+        val cloudIdentifiers = resolvedChannels.mapNotNull { channel ->
+            channel.cloudIdentifier.trim().takeIf {
+                it.isNotBlank() && !it.equals("null", ignoreCase = true)
+            }
+        }.toSet()
+        val localUrls = resolvedChannels.count { it.logoUrl.isNotBlank() }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val active = connectivity.activeNetwork
         val capabilities = active?.let(connectivity::getNetworkCapabilities)
         val internetAdvertised = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val validatedInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        DiagnosticLogger.log("OFFLINE_CACHE", "CHANNEL_LOGO_METADATA_AUDIT",
-            "channels=${channels.size} localUrls=$localUrls localMissing=${channels.size - localUrls} " +
-                "internetAdvertised=$internetAdvertised validatedInternet=$validatedInternet")
-        DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGO_LOOKUP_ATTEMPTED",
-            "channels=${channelIds.size} validatedInternet=$validatedInternet gate=disabled")
+        DiagnosticLogger.log(
+            "OFFLINE_CACHE",
+            "CHANNEL_LOGO_METADATA_AUDIT",
+            "channels=${resolvedChannels.size} localUrls=$localUrls " +
+                "localMissing=${resolvedChannels.size - localUrls} " +
+                "cloudIdentifiers=${cloudIdentifiers.size} " +
+                "cloudIdentifiersMissing=${resolvedChannels.size - cloudIdentifiers.size} " +
+                "internetAdvertised=$internetAdvertised validatedInternet=$validatedInternet"
+        )
+        DiagnosticLogger.log(
+            "OFFLINE_CACHE",
+            "CLOUD_CHANNEL_LOGO_LOOKUP_ATTEMPTED",
+            "channels=${resolvedChannels.size} cloudIdentifiers=${cloudIdentifiers.size} " +
+                "validatedInternet=$validatedInternet gate=disabled"
+        )
         val cloudLogos = try {
-            api.fetchCloudChannelLogos(channelIds)
+            if (cloudIdentifiers.isNotEmpty()) api.fetchCloudChannelLogos(cloudIdentifiers) else emptyMap()
         } catch (e: Exception) {
             DiagnosticLogger.warn("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_FALLBACK_FAILED", "", e)
             emptyMap()
         }
-        val enriched = channels.map { channel ->
-            val cloudLogo = cloudLogos[channel.identifier]
+        val enriched = resolvedChannels.map { channel ->
+            val cloudLogo = cloudLogos[channel.cloudIdentifier.trim()]
             if (!cloudLogo.isNullOrBlank()) channel.copy(logoUrl = cloudLogo) else channel
         }
         val added = enriched.count { it.logoUrl.isNotBlank() } - localUrls
-        val replaced = channels.count { original ->
-            val cloudLogo = cloudLogos[original.identifier]
+        val replaced = resolvedChannels.count { original ->
+            val cloudLogo = cloudLogos[original.cloudIdentifier.trim()]
             !cloudLogo.isNullOrBlank() && original.logoUrl.isNotBlank() && cloudLogo != original.logoUrl
         }
         val unresolved = enriched.count { it.logoUrl.isBlank() }
-        DiagnosticLogger.log("OFFLINE_CACHE", "CLOUD_CHANNEL_LOGOS_MERGED",
-            "cloudResolved=${cloudLogos.size} added=$added replaced=$replaced unresolved=$unresolved totalChannels=${channels.size}")
+        DiagnosticLogger.log(
+            "OFFLINE_CACHE",
+            "CLOUD_CHANNEL_LOGOS_MERGED",
+            "cloudResolved=${cloudLogos.size} added=$added replaced=$replaced " +
+                "unresolved=$unresolved totalChannels=${resolvedChannels.size}"
+        )
         return enriched
     }
 
     private fun refreshGuideOnWorker(serverGuideLastUpdate: String = ""): GuideSnapshot {
         val localChannels = api.fetchOtaChannels()
         if (localChannels.isEmpty()) throw ApiException(0, "Tablo returned an empty local channel list.")
-        val loadedChannels = enrichChannelLogosFromTabloMetadata(localChannels)
+        val loadedChannels = enrichChannelLogosFromTabloMetadata(
+            localChannels,
+            backfillCloudIdentifiers = false
+        )
         val loadedAirings = api.fetchGuideAirings { completed, total ->
             if (completed % 20 == 0 || completed == total) {
                 DiagnosticLogger.log("GUIDE", "AIRINGS_PROGRESS", "batches=$completed totalBatches=$total")
