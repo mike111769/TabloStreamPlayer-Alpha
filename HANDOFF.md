@@ -6,7 +6,7 @@
 
 - Source repository: `mike111769/TabloStreamPlayer-Alpha`
 - Active branch: `offline-first-guide-diagnostics`
-- Latest source-branch documentation checkpoint: `3ec9840002a6ec14bad3318bb1cadc58f2adb5a3` (HANDOFF, README, and ONN testing guide updated; no app code changed in this documentation commit).
+- Initial documentation bundle commit: `3ec9840002a6ec14bad3318bb1cadc58f2adb5a3` (HANDOFF, README, and ONN testing guide updated); a follow-up HANDOFF metadata sync was committed immediately afterward. No app code changed in either documentation-only commit.
 - Parent release workflow was added to `mike111769/TabloStreamPlayer` main in commit `a74c5ce2586b5307021dcdc6c2a2300876d5f0ae`.
 - Current version: **`0.1.0-alpha.2`**, Android `versionCode=3`
 - Next planned version: `0.1.0-alpha.3`, `versionCode=4`
