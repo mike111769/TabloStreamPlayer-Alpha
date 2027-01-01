@@ -26,10 +26,24 @@ data class ProgramAiring(
     val durationMs: Long,
     val title: String,
     val subtitle: String,
-    val description: String
+    val description: String,
+    val seriesPath: String = ""
 ) {
     val endMs: Long get() = startMs + durationMs
 }
+
+data class TabloScheduledAiring(
+    val airing: ProgramAiring,
+    val scheduleState: String,
+    val scheduleQualifier: String
+)
+
+data class TabloScheduledSeries(
+    val path: String,
+    val title: String,
+    val scheduleRule: String,
+    val scheduledCount: Int
+)
 
 data class TabloRecording(
     val path: String,
@@ -82,7 +96,9 @@ object TabloGuideDataParser {
             subtitle = subtype,
             description = episode?.textOrEmpty("description").orEmpty().ifBlank {
                 json.optJSONObject("program")?.textOrEmpty("description").orEmpty()
-            }
+            },
+            seriesPath = json.textOrEmpty("series_path")
+                .takeIf { it.startsWith("/guide/series/") }.orEmpty()
         )
     } catch (_: Exception) {
         null
@@ -137,6 +153,32 @@ object TabloGuideDataParser {
     } catch (_: Exception) {
         null
     }
+    }
+
+    fun scheduledAiring(path: String, json: JSONObject): TabloScheduledAiring? {
+        val airing = airing(path, json) ?: return null
+        val schedule = json.optJSONObject("schedule")
+        return TabloScheduledAiring(
+            airing = airing,
+            scheduleState = normalizeGuideText(schedule?.optString("state")),
+            scheduleQualifier = normalizeGuideText(schedule?.optString("qualifier"))
+        )
+    }
+
+    fun scheduledSeries(path: String, json: JSONObject): TabloScheduledSeries? {
+        val series = json.optJSONObject("series")
+        val title = normalizeGuideText(series?.optString("title"))
+        if (title.isBlank()) return null
+        val schedule = json.optJSONObject("schedule")
+        val rule = normalizeGuideText(schedule?.optString("rule"))
+            .ifBlank { normalizeGuideText(json.optString("schedule_rule")) }
+        if (rule.isBlank() || rule == "none") return null
+        return TabloScheduledSeries(
+            path = path,
+            title = title,
+            scheduleRule = rule,
+            scheduledCount = json.optJSONObject("show_counts")?.optInt("scheduled_count", 0) ?: 0
+        )
     }
 
     private fun parseInstant(value: String): Long? {
@@ -194,7 +236,8 @@ class GuideScheduleCache(context: Context) {
                 duration,
                 title,
                 normalizeGuideSubtitle(item.optString("subtitle")),
-                normalizeGuideText(item.optString("description"))
+                normalizeGuideText(item.optString("description")),
+                normalizeGuideText(item.optString("seriesPath"))
             )
         }
         savedAt to entries
@@ -214,7 +257,8 @@ class GuideScheduleCache(context: Context) {
                 .put("durationMs", airing.durationMs)
                 .put("title", airing.title)
                 .put("subtitle", airing.subtitle)
-                .put("description", airing.description))
+                .put("description", airing.description)
+                .put("seriesPath", airing.seriesPath))
         }
         val payload = JSONObject()
             .put("schema", SCHEMA_VERSION)

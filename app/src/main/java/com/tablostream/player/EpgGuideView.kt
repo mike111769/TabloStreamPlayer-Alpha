@@ -15,6 +15,13 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
+internal data class GuideViewPosition(
+    val channelId: String?,
+    val selectedRow: Int,
+    val firstVisibleRow: Int,
+    val selectedTimeMs: Long
+)
+
 internal data class PreparedGuideData(
     val channels: List<OtaChannel>,
     val airings: List<ProgramAiring>,
@@ -32,6 +39,7 @@ internal data class PreparedGuideData(
 internal class EpgGuideView(context: Context) : View(context) {
     var onSelectedChannel: ((OtaChannel) -> Unit)? = null
     var onSelectedProgramChanged: ((OtaChannel, ProgramAiring?) -> Unit)? = null
+    var onSelectFutureProgram: ((OtaChannel, ProgramAiring) -> Unit)? = null
     var onOpenSidebar: (() -> Unit)? = null
 
     private val imageCache = GuideImageCache(context)
@@ -177,6 +185,29 @@ internal class EpgGuideView(context: Context) : View(context) {
 
     fun selectedProgram(): ProgramAiring? =
         selectedChannel()?.let { channel -> airingAt(channel.identifier, selectedTimeMs) }
+
+    fun capturePosition(): GuideViewPosition = GuideViewPosition(
+        channelId = selectedChannel()?.identifier,
+        selectedRow = selectedRow,
+        firstVisibleRow = firstVisibleRow,
+        selectedTimeMs = selectedTimeMs
+    )
+
+    fun restorePosition(position: GuideViewPosition) {
+        selectedTimeMs = clampToCachedSchedule(position.selectedTimeMs)
+        val channelIndex = position.channelId?.let { id ->
+            channels.indexOfFirst { it.identifier == id }.takeIf { it >= 0 }
+        }
+        selectedRow = (channelIndex ?: position.selectedRow).coerceIn(0, max(0, channels.lastIndex))
+        val maxFirstRow = max(0, channels.size - visibleRows())
+        firstVisibleRow = position.firstVisibleRow.coerceIn(0, maxFirstRow)
+        if (selectedRow < firstVisibleRow) firstVisibleRow = selectedRow
+        if (selectedRow >= firstVisibleRow + visibleRows()) {
+            firstVisibleRow = (selectedRow - visibleRows() + 1).coerceAtMost(maxFirstRow)
+        }
+        notifySelectedProgram()
+        invalidate()
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -369,14 +400,8 @@ internal class EpgGuideView(context: Context) : View(context) {
             KeyEvent.KEYCODE_DPAD_DOWN -> { selectChannel(1); return true }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { selectedTimeMs = clampToCachedSchedule(selectedTimeMs + HALF_HOUR_MS); notifySelectedProgram(); invalidate(); return true }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                val firstAvailableTime = scheduleStartMs
-                if (selectedTimeMs <= firstAvailableTime) {
-                    onOpenSidebar?.invoke()
-                } else {
-                    selectedTimeMs = clampToCachedSchedule(selectedTimeMs - HALF_HOUR_MS)
-                    notifySelectedProgram()
-                    invalidate()
-                }
+                // LEFT opens the menu at any guide time; no need to page back to cache start.
+                onOpenSidebar?.invoke()
                 return true
             }
             KeyEvent.KEYCODE_PAGE_DOWN -> { moveTime(1); return true }
@@ -384,7 +409,13 @@ internal class EpgGuideView(context: Context) : View(context) {
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { moveDay(1); return true }
             KeyEvent.KEYCODE_MEDIA_REWIND -> { moveDay(-1); return true }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                selectedChannel()?.let { onSelectedChannel?.invoke(it) }
+                val channel = selectedChannel()
+                val airing = selectedProgram()
+                if (channel != null && airing != null && airing.startMs > System.currentTimeMillis()) {
+                    onSelectFutureProgram?.invoke(channel, airing)
+                } else {
+                    channel?.let { onSelectedChannel?.invoke(it) }
+                }
                 return true
             }
         }

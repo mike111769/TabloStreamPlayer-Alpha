@@ -3,6 +3,11 @@ package com.tablostream.player
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import okhttp3.Headers
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -12,6 +17,7 @@ import java.time.format.DateTimeFormatter
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private const val CLOUD_HOST = "https://lighthousetv.ewscloud.com"
 private const val CLOUD_AGENT = "Tablo-FAST/2.0.0 (Mobile; iPhone; iOS 16.6)"
@@ -70,6 +76,13 @@ data class TabloWatchStream(val playlistUrl: String, val token: String)
 class TabloApi(private val context: Context) {
     var session: TabloSession? = CredentialStore.load(context)
         private set
+
+    private val patchHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun login(
         email: String,
@@ -463,6 +476,128 @@ class TabloApi(private val context: Context) {
         return sorted
     }
 
+    fun fetchScheduledAirings(): List<TabloScheduledAiring> {
+        DiagnosticLogger.log("RECORDINGS", "SCHEDULED_AIRINGS_FETCH_START")
+        val paths = localRequest("GET", "/guide/airings?state=scheduled") as? JSONArray
+            ?: throw ApiException(0, "The Tablo did not return its scheduled recording list.")
+        val pathList = jsonPaths(paths).distinct()
+        if (pathList.isEmpty()) {
+            DiagnosticLogger.log("RECORDINGS", "SCHEDULED_AIRINGS_FETCH_COMPLETE", "scheduled=0")
+            return emptyList()
+        }
+        val result = ArrayList<TabloScheduledAiring>(pathList.size)
+        var failedBatches = 0
+        var missingRecords = 0
+        var unparseableRecords = 0
+        pathList.chunked(BATCH_SIZE).forEachIndexed { index, batch ->
+            try {
+                val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
+                    ?: throw ApiException(0, "The Tablo returned an invalid scheduled-airing batch.")
+                batch.forEach { path ->
+                    val record = response.optJSONObject(path)
+                    if (record == null) {
+                        missingRecords++
+                        return@forEach
+                    }
+                    val parsed = TabloGuideDataParser.scheduledAiring(path, record)
+                    if (parsed == null) unparseableRecords++ else result += parsed
+                }
+            } catch (e: Exception) {
+                failedBatches++
+                DiagnosticLogger.error("RECORDINGS",
+                    "SCHEDULED_AIRINGS_BATCH_FAILED batch=${index + 1}", e)
+            }
+        }
+        if (failedBatches > 0 || missingRecords > 0 || unparseableRecords > 0 ||
+            result.size != pathList.size) {
+            throw ApiException(0, "The Tablo's scheduled-airing list was incomplete. No partial schedule was displayed.")
+        }
+        val sorted = result.sortedBy { it.airing.startMs }
+        DiagnosticLogger.log("RECORDINGS", "SCHEDULED_AIRINGS_FETCH_COMPLETE",
+            "scheduled=${sorted.size} batches=${pathList.chunked(BATCH_SIZE).size}")
+        return sorted
+    }
+
+    fun fetchScheduledSeries(): List<TabloScheduledSeries> {
+        DiagnosticLogger.log("RECORDINGS", "SCHEDULED_SERIES_FETCH_START")
+        val paths = localRequest("GET", "/guide/series?state=scheduled") as? JSONArray
+            ?: throw ApiException(0, "The Tablo did not return its scheduled series rules.")
+        val pathList = jsonPaths(paths).distinct()
+        if (pathList.isEmpty()) {
+            DiagnosticLogger.log("RECORDINGS", "SCHEDULED_SERIES_FETCH_COMPLETE", "seriesRules=0")
+            return emptyList()
+        }
+        val result = ArrayList<TabloScheduledSeries>(pathList.size)
+        var failedBatches = 0
+        var missingRecords = 0
+        var unparseableRecords = 0
+        pathList.chunked(BATCH_SIZE).forEachIndexed { index, batch ->
+            try {
+                val response = localRequest("POST", "/batch", JSONArray(batch).toString()) as? JSONObject
+                    ?: throw ApiException(0, "The Tablo returned an invalid scheduled-series batch.")
+                batch.forEach { path ->
+                    val record = response.optJSONObject(path)
+                    if (record == null) {
+                        missingRecords++
+                        return@forEach
+                    }
+                    val parsed = TabloGuideDataParser.scheduledSeries(path, record)
+                    if (parsed == null) unparseableRecords++ else result += parsed
+                }
+            } catch (e: Exception) {
+                failedBatches++
+                DiagnosticLogger.error("RECORDINGS",
+                    "SCHEDULED_SERIES_BATCH_FAILED batch=${index + 1}", e)
+            }
+        }
+        if (failedBatches > 0 || missingRecords > 0 || unparseableRecords > 0 ||
+            result.size != pathList.size) {
+            throw ApiException(0, "The Tablo's scheduled-series list was incomplete. No partial rules were displayed.")
+        }
+        val sorted = result.sortedBy { it.title.lowercase(java.util.Locale.ROOT) }
+        DiagnosticLogger.log("RECORDINGS", "SCHEDULED_SERIES_FETCH_COMPLETE",
+            "seriesRules=${sorted.size}")
+        return sorted
+    }
+
+    fun scheduleAiring(airingPath: String) {
+        require(airingPath.matches(Regex("^/guide/(series/episodes|movies/airings|sports/events|programs/airings)/[0-9]+$"))) {
+            "The selected Tablo airing path is not valid for recording."
+        }
+        val response = localRequest(
+            "PATCH", airingPath, JSONObject().put("scheduled", true).toString()
+        ) as? JSONObject ?: throw ApiException(0, "The Tablo did not confirm the recording request.")
+        val state = response.optJSONObject("schedule")?.optString("state").orEmpty()
+        if (state != "scheduled") {
+            throw ApiException(0, "The Tablo did not mark this program as scheduled.")
+        }
+        DiagnosticLogger.log("RECORDINGS", "AIRING_SCHEDULED", "pathType=${airingPath.substringBeforeLast('/')}")
+    }
+
+    fun scheduleSeriesForAiring(airingPath: String, knownSeriesPath: String = "") {
+        require(airingPath.startsWith("/guide/")) { "The selected program path is not a Tablo guide path." }
+        var seriesPath = knownSeriesPath
+        if (seriesPath.isBlank()) {
+            val details = localRequest("GET", airingPath) as? JSONObject
+                ?: throw ApiException(0, "The Tablo did not return the selected program details.")
+            seriesPath = details.optString("series_path").takeIf {
+                it.startsWith("/guide/series/")
+            }.orEmpty()
+        }
+        require(seriesPath.matches(Regex("^/guide/series/[0-9]+$"))) {
+            "The selected program does not belong to a recordable series."
+        }
+        val response = localRequest(
+            "PATCH", seriesPath, JSONObject().put("schedule", "all").toString()
+        ) as? JSONObject ?: throw ApiException(0, "The Tablo did not confirm the series recording request.")
+        val rule = response.optJSONObject("schedule")?.optString("rule").orEmpty()
+            .ifBlank { response.optString("schedule_rule") }
+        if (rule != "all") {
+            throw ApiException(0, "The Tablo did not activate the all-episodes series rule.")
+        }
+        DiagnosticLogger.log("RECORDINGS", "SERIES_SCHEDULED_ALL_EPISODES", "seriesPathPresent=true")
+    }
+
     fun serverInfo(): JSONObject = localRequest("GET", "/server/info") as? JSONObject
         ?: throw ApiException(0, "The Tablo did not return device information.")
 
@@ -706,6 +841,15 @@ class TabloApi(private val context: Context) {
                 "headerNames=${headers.keys.sorted().joinToString(",")} elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}"
         )
 
+        if (method.equals("PATCH", ignoreCase = true)) {
+            return try {
+                requestPatchText(address, body, headers, plane, endpoint, bodyBytes, startedAt)
+            } catch (e: Exception) {
+                DiagnosticLogger.error("HTTP", "REQUEST_FAILED", e)
+                throw e
+            }
+        }
+
         val connection = try {
             (URL(address).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
@@ -768,6 +912,46 @@ class TabloApi(private val context: Context) {
             throw e
         } finally {
             connection.disconnect()
+        }
+    }
+
+    private fun requestPatchText(
+        address: String,
+        body: String?,
+        headers: Map<String, String>,
+        plane: String,
+        endpoint: String,
+        bodyBytes: Int,
+        startedAt: Long
+    ): String {
+        val requestBody = (body ?: "").toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(address)
+            .headers(Headers.Builder().apply {
+                headers.forEach { (name, value) -> add(name, value) }
+            }.build())
+            .patch(requestBody)
+            .build()
+
+        patchHttpClient.newCall(request).execute().use { response ->
+            val result = response.body?.string().orEmpty()
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+            DiagnosticLogger.log(
+                "HTTP",
+                "RESPONSE",
+                "plane=$plane method=PATCH $endpoint status=${response.code} " +
+                    "responseChars=${result.length} durationMs=$elapsedMs " +
+                    "elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}"
+            )
+            if (!response.isSuccessful) {
+                DiagnosticLogger.warn(
+                    "HTTP", "HTTP_ERROR",
+                    "plane=$plane method=PATCH $endpoint status=${response.code} " +
+                        "responseChars=${result.length}"
+                )
+                throw ApiException(response.code, result.take(500).ifBlank { "HTTP ${response.code}" })
+            }
+            return result
         }
     }
 

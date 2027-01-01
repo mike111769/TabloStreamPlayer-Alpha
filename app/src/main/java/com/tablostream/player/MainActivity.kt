@@ -101,6 +101,7 @@ class MainActivity : Activity() {
     private var currentScreen = Screen.GUIDE
     private var playerReturnScreen = Screen.GUIDE
     private var sidebarPanel: View? = null
+    private var guidePositionBeforeMenu: GuideViewPosition? = null
     private var playbackClock: TextView? = null
     private var playbackClockTicker: Runnable? = null
     private var activeSessionId = ""
@@ -467,6 +468,57 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showFutureProgramOptions(channel: OtaChannel, airing: ProgramAiring) {
+        if (airing.startMs <= System.currentTimeMillis()) {
+            tuneChannel(channel)
+            return
+        }
+        val start = java.text.DateFormat.getDateTimeInstance(
+            java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT
+        ).format(Date(airing.startMs))
+        val builder = android.app.AlertDialog.Builder(this)
+            .setTitle("Record program?")
+            .setMessage("${channel.displayName} · ${airing.title}\n$start")
+            .setPositiveButton("Record") { _, _ -> scheduleFutureProgram(airing, series = false) }
+            .setNegativeButton("Cancel", null)
+        val canRecordSeries = airing.seriesPath.isNotBlank() ||
+            airing.path.startsWith("/guide/series/episodes/")
+        if (canRecordSeries) {
+            builder.setNeutralButton("Record series") { _, _ ->
+                scheduleFutureProgram(airing, series = true)
+            }
+        }
+        builder.show()
+    }
+
+    private fun scheduleFutureProgram(airing: ProgramAiring, series: Boolean) {
+        val action = if (series) "series" else "program"
+        Toast.makeText(this, "Sending $action recording request to Tablo…", Toast.LENGTH_SHORT).show()
+        worker.execute {
+            try {
+                if (series) api.scheduleSeriesForAiring(airing.path, airing.seriesPath)
+                else api.scheduleAiring(airing.path)
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (series) "${airing.title}: all episodes scheduled on Tablo."
+                        else "${airing.title} scheduled on Tablo.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (currentScreen == Screen.SCHEDULED) showScheduledRecordingsScreen()
+                }
+            } catch (e: Exception) {
+                DiagnosticLogger.warn("RECORDINGS", "SCHEDULE_REQUEST_FAILED action=$action", "", e)
+                runOnUiThread {
+                    Toast.makeText(
+                        this, "Tablo could not schedule this $action: ${e.message ?: e.javaClass.simpleName}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
     private fun showGuideLoadingScreen(message: String, allowRetry: Boolean = false) {
         currentScreen = Screen.GUIDE
         guideUiReady = false
@@ -523,6 +575,7 @@ class MainActivity : Activity() {
             guideView = created
             created.onSelectedChannel = ::tuneChannel
             created.onSelectedProgramChanged = ::updateGuideInfo
+            created.onSelectFutureProgram = ::showFutureProgramOptions
             created.onOpenSidebar = ::openSidebar
         }
         view.submitPrepared(preparedGuideData)
@@ -541,7 +594,7 @@ class MainActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val help = TextView(this).apply {
-            text = "◀ MENU    ▲/▼ CHANNEL    ◀/▶ 30 MIN    PAGE 6 HOURS    FF/REW 1 DAY    SELECT WATCH"
+            text = "◀ MENU    ▲/▼ CHANNEL    ▶ 30 MIN    PAGE ◀/▶ 6 HOURS    FF/REW 1 DAY    SELECT WATCH / FUTURE RECORD"
             textSize = 12f
             setTextColor(0xffaebdc7.toInt())
             gravity = Gravity.END
@@ -706,7 +759,7 @@ class MainActivity : Activity() {
             "signInStepPreselected=true guideVerificationAutomatic=true")
     }
 
-    private enum class Screen { SIGN_IN, GUIDE, SIDEBAR, SETTINGS, RECORDINGS, PLAYER }
+    private enum class Screen { SIGN_IN, GUIDE, SIDEBAR, SETTINGS, RECORDINGS, SCHEDULED, PLAYER }
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN && currentScreen == Screen.GUIDE) {
@@ -733,6 +786,7 @@ class MainActivity : Activity() {
 
     private fun openSidebar() {
         if (currentScreen != Screen.GUIDE) return
+        guidePositionBeforeMenu = guideView?.capturePosition()
         val root = guideView?.parent as? FrameLayout ?: return
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -749,8 +803,10 @@ class MainActivity : Activity() {
         })
         val settingsOption = sidebarButton("Settings") { showSettingsScreen() }
         val recordingsOption = sidebarButton("Watch Recorded Video") { showRecordingsScreen() }
+        val scheduledOption = sidebarButton("Scheduled Recordings") { showScheduledRecordingsScreen() }
         panel.addView(settingsOption)
         panel.addView(recordingsOption)
+        panel.addView(scheduledOption)
         val params = FrameLayout.LayoutParams(dp(240), -1, Gravity.START)
         root.addView(panel, params)
         sidebarPanel = panel
@@ -773,6 +829,8 @@ class MainActivity : Activity() {
         (panel?.parent as? android.view.ViewGroup)?.removeView(panel)
         sidebarPanel = null
         currentScreen = Screen.GUIDE
+        guidePositionBeforeMenu?.let { guideView?.restorePosition(it) }
+        guidePositionBeforeMenu = null
         guideView?.requestFocus()
         DiagnosticLogger.log("UI", "SIDEBAR_CLOSED")
     }
@@ -948,6 +1006,123 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showScheduledRecordingsScreen() {
+        currentScreen = Screen.SCHEDULED
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(18), dp(24), dp(16))
+            setBackgroundColor(0xff101820.toInt())
+        }
+        root.addView(TextView(this).apply {
+            text = "Scheduled Recordings"
+            textSize = 29f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        })
+        val message = TextView(this).apply {
+            text = "Checking your Tablo schedule…"
+            textSize = 17f
+            setTextColor(0xffc2d0d9.toInt())
+            setPadding(0, dp(8), 0, dp(10))
+        }
+        root.addView(message)
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isFocusable = false
+        }
+        root.addView(ScrollView(this).apply { addView(list) },
+            LinearLayout.LayoutParams(-1, 0, 1f))
+        var loadSchedule: (() -> Unit)? = null
+        val refresh = sidebarButton("Refresh from Tablo") { loadSchedule?.invoke() }
+        root.addView(refresh)
+        val back = sidebarButton("Back to Guide") { returnToGuide() }
+        root.addView(back)
+        setContentView(root)
+        refresh.requestFocus()
+
+        fun addHeading(text: String) {
+            list.addView(TextView(this).apply {
+                this.text = text
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xff69b9ff.toInt())
+                setPadding(0, dp(14), 0, dp(5))
+            })
+        }
+        fun addEntry(text: String) {
+            list.addView(TextView(this).apply {
+                this.text = text
+                textSize = 18f
+                setTextColor(0xfff0f3f5.toInt())
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                setBackgroundColor(0xff182331.toInt())
+            }, LinearLayout.LayoutParams(-1, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            })
+        }
+        loadSchedule = {
+            message.text = "Checking your Tablo schedule over the local network…"
+            refresh.isEnabled = false
+            worker.execute {
+                try {
+                    val airings = api.fetchScheduledAirings()
+                    var seriesQueryWarning = ""
+                    val series = try {
+                        api.fetchScheduledSeries()
+                    } catch (e: Exception) {
+                        seriesQueryWarning = e.message ?: e.javaClass.simpleName
+                        DiagnosticLogger.warn("RECORDINGS", "SCHEDULED_SERIES_QUERY_UNAVAILABLE", "", e)
+                        emptyList()
+                    }
+                    runOnUiThread {
+                        refresh.isEnabled = true
+                        if (currentScreen != Screen.SCHEDULED) return@runOnUiThread
+                        list.removeAllViews()
+                        if (airings.isNotEmpty()) {
+                            addHeading("UPCOMING / ACTIVE AIRINGS")
+                            airings.forEach { item ->
+                                val airing = item.airing
+                                val channel = guideChannels.firstOrNull { it.identifier == airing.channelId }
+                                val startText = java.text.DateFormat.getDateTimeInstance(
+                                    java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT
+                                ).format(Date(airing.startMs))
+                                val state = if (airing.startMs <= System.currentTimeMillis() &&
+                                    airing.endMs > System.currentTimeMillis()) "Recording now" else "Scheduled"
+                                val qualifier = item.scheduleQualifier.takeIf(String::isNotBlank)
+                                    ?.let { " · $it" }.orEmpty()
+                                addEntry("${airing.title}\n$startText · ${channel?.displayName ?: "Channel ${airing.channelId}"} · $state$qualifier")
+                            }
+                        }
+                        if (series.isNotEmpty()) {
+                            addHeading("SERIES RULES")
+                            series.forEach { rule ->
+                                val ruleText = if (rule.scheduleRule == "new") "New episodes" else "All episodes"
+                                addEntry("${rule.title}\n$ruleText · ${rule.scheduledCount} upcoming airing(s)")
+                            }
+                        }
+                        if (airings.isEmpty() && series.isEmpty()) {
+                            addEntry("The Tablo reports no scheduled recordings.")
+                        }
+                        val suffix = if (seriesQueryWarning.isBlank()) "" else
+                            " · series rules unavailable: $seriesQueryWarning"
+                        message.text = "Updated from Tablo · ${airings.size} scheduled airing(s) · ${series.size} series rule(s)$suffix"
+                        DiagnosticLogger.log("RECORDINGS", "SCHEDULED_SCREEN_UPDATED",
+                            "airings=${airings.size} seriesRules=${series.size} seriesQueryWarning=${seriesQueryWarning.isNotBlank()}")
+                    }
+                } catch (e: Exception) {
+                    DiagnosticLogger.warn("RECORDINGS", "SCHEDULED_SCREEN_REFRESH_FAILED", "", e)
+                    runOnUiThread {
+                        refresh.isEnabled = true
+                        if (currentScreen == Screen.SCHEDULED) {
+                            message.text = "Could not read the schedule from your Tablo: ${e.message ?: e.javaClass.simpleName}"
+                        }
+                    }
+                }
+            }
+        }
+        loadSchedule?.invoke()
+    }
+
     private fun recordingLabel(recording: TabloRecording): String {
         val date = if (recording.recordedAtMs > 0L) java.text.DateFormat.getDateTimeInstance().format(Date(recording.recordedAtMs)) else "Date unavailable"
         val duration = if (recording.durationMs > 0L) "${recording.durationMs / 60_000L} min" else "Duration unavailable"
@@ -993,8 +1168,12 @@ class MainActivity : Activity() {
 
     private fun returnToGuide() {
         sidebarPanel = null
+        val savedPosition = guidePositionBeforeMenu
         buildUi()
-        DiagnosticLogger.log("UI", "RETURNED_TO_GUIDE")
+        savedPosition?.let { guideView?.restorePosition(it) }
+        guidePositionBeforeMenu = null
+        DiagnosticLogger.log("UI", "RETURNED_TO_GUIDE",
+            "restoredChannel=${savedPosition?.channelId.orEmpty()} restoredTimeMs=${savedPosition?.selectedTimeMs ?: -1L}")
     }
 
     private fun exportDiagnostics() {
@@ -2358,7 +2537,8 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             currentScreen == Screen.SIDEBAR -> closeSidebar()
-            currentScreen == Screen.SETTINGS || currentScreen == Screen.RECORDINGS -> returnToGuide()
+            currentScreen == Screen.SETTINGS || currentScreen == Screen.RECORDINGS ||
+                currentScreen == Screen.SCHEDULED -> returnToGuide()
             nativeSurfaceView != null -> stopNativePlayback(true)
             player != null -> stopPlayback(true)
             currentScreen == Screen.GUIDE -> {

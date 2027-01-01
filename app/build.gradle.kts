@@ -51,6 +51,7 @@ android.applicationVariants.all {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation(files("libs/ffmpeg-kit-yadif-alpha.aar"))
     implementation("com.arthenica:smart-exception-java:0.2.1")
     implementation("androidx.media3:media3-exoplayer:1.7.1")

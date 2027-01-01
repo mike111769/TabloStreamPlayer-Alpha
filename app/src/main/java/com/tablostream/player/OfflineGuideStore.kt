@@ -61,7 +61,8 @@ class OfflineGuideStore(context: Context) {
             val title = item.optString("title")
             if (path.isBlank() || channelId.isBlank() || start <= 0L || duration <= 0L || title.isBlank()) return null
             airings += ProgramAiring(path, channelId, start, duration, title,
-                item.optString("subtitle"), item.optString("description"))
+                item.optString("subtitle"), item.optString("description"),
+                item.optString("seriesPath"))
         }
         if (airings.map(ProgramAiring::path).distinct().size != airings.size) return null
         DiagnosticLogger.log("OFFLINE_CACHE", "GUIDE_CACHE_STRUCTURE_VALIDATED",
@@ -127,7 +128,8 @@ class OfflineGuideStore(context: Context) {
             airingArray.put(JSONObject()
                 .put("path", airing.path).put("channelId", airing.channelId).put("startMs", airing.startMs)
                 .put("durationMs", airing.durationMs).put("title", airing.title)
-                .put("subtitle", airing.subtitle).put("description", airing.description))
+                .put("subtitle", airing.subtitle).put("description", airing.description)
+                .put("seriesPath", airing.seriesPath))
         }
         val bytes = JSONObject()
             .put("schema", SCHEMA_VERSION).put("complete", true).put("identity", identity.fingerprint())
@@ -156,7 +158,7 @@ class OfflineGuideStore(context: Context) {
     companion object {
         private const val LEGACY_SCHEMA_VERSION = 3
         private const val CLOUD_IDENTIFIER_SCHEMA_VERSION = 4
-        private const val SCHEMA_VERSION = 5
+        private const val SCHEMA_VERSION = 6
         private const val MAX_CACHE_BYTES = 32L * 1024L * 1024L
         private const val CLOCK_SKEW_TOLERANCE_MS = 5L * 60L * 1000L
     }
