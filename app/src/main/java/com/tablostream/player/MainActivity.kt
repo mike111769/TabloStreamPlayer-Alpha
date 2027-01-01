@@ -209,6 +209,12 @@ class MainActivity : Activity() {
                 override fun onAvailable(network: Network) {
                     DiagnosticLogger.log("NETWORK", "WIFI_LINK_AVAILABLE",
                         "networkHandle=${network.networkHandle}")
+                    // Wi-Fi can provide Tablo LAN access even when Android reports no validated WAN.
+                    media3Handler.postDelayed({
+                        if (::api.isInitialized && api.session != null) {
+                            refreshGuideInBackground("wifi_link_available")
+                        }
+                    }, WIFI_GUIDE_REFRESH_DEBOUNCE_MS)
                 }
 
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -1773,5 +1779,6 @@ class MainActivity : Activity() {
         private const val BUFFERING_STALL_THRESHOLD_MS = 20_000L
         private const val STALL_LOG_COOLDOWN_MS = 15_000L
         private const val LOCAL_TABLO_PROBE_INTERVAL_MS = 60_000L
+        private const val WIFI_GUIDE_REFRESH_DEBOUNCE_MS = 2_500L
     }
 }
