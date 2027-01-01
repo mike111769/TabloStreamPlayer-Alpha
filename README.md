@@ -6,13 +6,13 @@ An experimental Android TV player for live Tablo television streams.
 
 ## Download
 
-**[Download the published Alpha v0.1.0-alpha.1 APK](https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.1/tablo-stream-player-alpha-debug.apk)**
+**[Download TabloStream Player Alpha v0.1.0-alpha.2 APK](https://github.com/mike111769/TabloStreamPlayer-Alpha/releases/download/v0.1.0-alpha.2/tablo-stream-player-alpha-debug.apk)**
 
 - Package: `com.tablostream.player.alpha.mediadev`
 - Version: `0.1.0-alpha.1`
 - Initial target: 32-bit ARMv7 (`armeabi-v7a`)
 
-The published APK is the earlier release. The current offline-first guide and diagnostic redesign is under development on the `offline-first-guide-diagnostics` branch and is not represented by that older release APK.
+This prerelease contains the current offline-first guide, diagnostic, recording-library, and Media3 live-player work. It is an experimental debug APK for the 32-bit ARMv7 ONN test target.
 
 ## Compatibility
 
@@ -26,6 +26,7 @@ The Alpha targets **32-bit ARMv7** (`armeabi-v7a`). It has been initially exerci
 - Persistent channel-logo caching and recording-library metadata caching.
 - Offline display of the last saved guide when internet access is unavailable. The Tablo itself must still be reachable on the local network to refresh the guide or start/continue live streams.
 - Structured, persistent Media3, playback-stall, app-lifecycle, network, and Tablo-API diagnostics.
+- ExoPlayer gear-menu Player Options with current-airing Record / Stop Recording, Playback Speed, and Audio Track controls. The recording action applies only to the current guide airing; it does not schedule a series or future airing.
 
 See [the offline-first guide and diagnostic design](diagnostics/OFFLINE-FIRST-GUIDE-AND-DIAGNOSTICS.md) for cache scope, offline boundaries, and event coverage.
 
@@ -45,7 +46,7 @@ The debug APK is written to:
 app/build/outputs/apk/debug/tablo-stream-player-alpha-debug.apk
 ```
 
-A GitHub Actions build is configured for the `offline-first-guide-diagnostics` branch. It publishes the debug APK as a workflow artifact; it does not create or replace a release.
+A GitHub Actions build is configured for the `offline-first-guide-diagnostics` branch. Ordinary pushes publish a workflow artifact; the explicitly marked version-publication commit also creates a GitHub prerelease and attaches that exact debug APK.
 
 ## Project history
 

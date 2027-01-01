@@ -419,3 +419,28 @@ Four channel traces and the separate debug log are safely committed and pushed i
 - Keep the comparison controlled: use KPRC 2.3, preserve the same software decoder mode, and compare the existing Automatic mode against BWDIF mode 4. Observe whether the repeating timed play→pause rhythm changes, motion cadence, audio sync, CPU load, and any AudioTrack underrun growth. The earlier software + Automatic run had 63 cumulative AudioTrack underruns; compare the new trace rather than assuming those caused the symptom.
 - User is currently watching KPRC 2.3 in TabloView with confirmed 100% signal. Let that reference playback continue; do not ask for an immediate new capture or disrupt it. User should report how TabloView's current playback looks, including whether its Smooth motion (60 fps) setting is enabled, before drawing a direct comparison.
 - Do not resume Amlogic vendor hardware-deinterlacing work yet; user previously reported no visible difference when toggling it.
+
+# Alpha release and ONN validation checkpoint (2027-01-01)
+
+## Version and publication
+
+- Version advanced from `0.1.0-alpha.1` / versionCode `2` to `0.1.0-alpha.2` / versionCode `3`. Continue incrementing versionCode for every installable build; the next Alpha prerelease identifier is `0.1.0-alpha.3`.
+- The release workflow is intentionally gated: only a push whose commit message contains `[publish-alpha]` creates a prerelease. Ordinary development pushes continue to upload a workflow artifact without publishing a release.
+- The release target is this standalone repository, `mike111769/TabloStreamPlayer-Alpha`, so the published asset corresponds to the tested Alpha source branch. The original `mike111769/TabloStreamPlayer` repository remains the historical parent project.
+- Release notes are in `RELEASE-NOTES-v0.1.0-alpha.2.md`.
+
+## User-confirmed ONN recording test
+
+- The user confirmed the ExoPlayer gear-menu Player Options flow works on the ONN.
+- The app correctly exposed Stop Recording for an airing already in progress.
+- Stopping did not end live viewing.
+- The user played the finalized recording successfully, then started/stopped a second recording and played it successfully.
+- The player action is limited to the current guide airing; no series or future-airing option is exposed in this player panel.
+- Recording deletion/export and refinements such as moving Record/Stop into the bottom controls or a long-press remain future work.
+
+## Tentative live stutter observation
+
+- While watching Dateline on KHOU, the user thought live playback might briefly have shown the previously observed stutter.
+- Exiting and re-entering the channel cleared the behavior.
+- Playback of the recording was smooth.
+- This is a tentative single observation, not a confirmed regression or root-cause finding. Preserve current playback behavior and compare diagnostics if it recurs.

@@ -9,8 +9,8 @@ android {
         applicationId = "com.tablostream.player.alpha"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.0-alpha.1"
+        versionCode = 3
+        versionName = "0.1.0-alpha.2"
         ndk {
             abiFilters += listOf("armeabi-v7a")
         }
