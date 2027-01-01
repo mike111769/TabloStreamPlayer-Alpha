@@ -576,13 +576,17 @@ class TabloApi(private val context: Context) {
         headers: Map<String, String>
     ): String {
         val startedAt = System.nanoTime()
+        val parsedUrl = URL(address)
+        val cloudHost = URL(CLOUD_HOST).host
+        val plane = if (parsedUrl.host.equals(cloudHost, ignoreCase = true)) "CLOUD_WAN" else "LOCAL_TABLO_OR_OTHER"
         val endpoint = DiagnosticLogger.safeEndpoint(address)
         val bodyBytes = body?.toByteArray(Charsets.UTF_8)?.size ?: 0
 
         DiagnosticLogger.log(
             "HTTP",
             "REQUEST",
-            "method=$method $endpoint bodyBytes=$bodyBytes headerNames=${headers.keys.sorted().joinToString(",")}"
+            "plane=$plane method=$method $endpoint bodyBytes=$bodyBytes " +
+                "headerNames=${headers.keys.sorted().joinToString(",")} elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}"
         )
 
         val connection = try {
@@ -624,14 +628,15 @@ class TabloApi(private val context: Context) {
             DiagnosticLogger.log(
                 "HTTP",
                 "RESPONSE",
-                "method=$method $endpoint status=$status responseChars=${result.length} durationMs=$elapsedMs"
+                "plane=$plane method=$method $endpoint status=$status responseChars=${result.length} " +
+                    "durationMs=$elapsedMs elapsedRealtimeMs=${android.os.SystemClock.elapsedRealtime()}"
             )
 
             if (status !in 200..299) {
                 DiagnosticLogger.warn(
                     "HTTP",
                     "HTTP_ERROR",
-                    "method=$method $endpoint status=$status responseChars=${result.length}"
+                    "plane=$plane method=$method $endpoint status=$status responseChars=${result.length}"
                 )
                 throw ApiException(status, result.take(500).ifBlank { "HTTP $status" })
             }

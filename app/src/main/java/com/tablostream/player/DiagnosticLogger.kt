@@ -235,8 +235,19 @@ object DiagnosticLogger {
             path = Regex("(?i)(/api/v2/account/)[^/]+(/guide/)")
                 .replace(path) { "${it.groupValues[1]}[REDACTED]${it.groupValues[2]}" }
             val port = if (url.port >= 0) ":${url.port}" else ""
+            val host = url.host
+            val octets = host.split('.').mapNotNull(String::toIntOrNull)
+            val privateIpv4 = octets.size == 4 && (
+                octets[0] == 10 ||
+                    (octets[0] == 192 && octets[1] == 168) ||
+                    (octets[0] == 172 && octets[1] in 16..31) ||
+                    octets[0] == 127 ||
+                    (octets[0] == 169 && octets[1] == 254)
+                )
+            val safeHost = if (privateIpv4 || host.contains(':') || host.endsWith(".local", true))
+                "[LOCAL_HOST]" else host
             val query = if (url.query.isNullOrEmpty()) "" else "?[REDACTED]"
-            "host=${url.host}$port path=$path$query"
+            "host=$safeHost$port path=$path$query"
         } catch (_: Exception) {
             "[ENDPOINT REDACTED]"
         }
