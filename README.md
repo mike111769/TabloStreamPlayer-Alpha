@@ -6,12 +6,11 @@ An experimental Android TV player for live Tablo television streams.
 
 ## Download
 
-**[Download TabloStream Player Alpha v0.1.0-alpha.1 (APK)](https://github.com/mike111769/TabloStreamPlayer/releases/download/v0.1.0-alpha.1/tablo-stream-player-alpha-debug.apk)**
+**[Browse all Alpha APK releases (newest first)](https://github.com/mike111769/TabloStreamPlayer-Alpha/releases)**
 
-- Package: `com.tablostream.player.alpha.mediadev`
-- Version: `0.1.0-alpha.1`
-- APK size: approximately 74.8 MiB
-- SHA-256: `4682ea7bac1a5b2e4b2caeb499e3e7c9b12541d7bf5892a1977c3d0237ba2bcc`
+Each published Alpha build has its own permanent GitHub Release with its APK attached. Older builds remain available from the same page. Releases are marked as pre-releases while the project remains in Alpha.
+
+For automated builds that have not yet been published as a release, see [GitHub Actions build history](https://github.com/mike111769/TabloStreamPlayer-Alpha/actions).
 
 ## Compatibility
 
