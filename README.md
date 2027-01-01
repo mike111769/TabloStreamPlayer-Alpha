@@ -6,11 +6,9 @@ An experimental Android TV player for live Tablo television streams.
 
 ## Download
 
-**[Browse all Alpha APK releases (newest first)](https://github.com/mike111769/TabloStreamPlayer-Alpha/releases)**
+**[Browse available project milestone releases](https://github.com/mike111769/TabloStreamPlayer-Alpha/releases)**
 
-Each published Alpha build has its own permanent GitHub Release with its APK attached. Older builds remain available from the same page. Releases are marked as pre-releases while the project remains in Alpha.
-
-For automated builds that have not yet been published as a release, see [GitHub Actions build history](https://github.com/mike111769/TabloStreamPlayer-Alpha/actions).
+Only milestone builds that have reached a useful, testable project state will be published here. Routine development snapshots, experimental APKs, and intermediate test builds are not intended for general download. The Releases page may be empty while the next milestone is still being validated.
 
 ## Compatibility
 
